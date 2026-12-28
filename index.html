@@ -33,14 +33,14 @@
   <div id="help">
     <b>Oculus Go:</b> point the controller to aim the arm. Thumb up or down on the pad walks, left or right turns, click the pad to stomp. Hold the trigger near a person to grab them, swing and let go to throw.
     Swing through the house to break it. Point at the yellow panel on your left and pull the trigger to change settings.<br>
-    <b>Laptop:</b> mouse aims, W/S walk, A/D turn, hold the mouse button to grab, let go to throw, Space stomps, click the left panel for settings. R resets everything, X blood, N day or night, G graphics, C colour look, B motion blur, V vignette, [ and ] arm sensitivity, Esc pauses.
+    <b>Laptop:</b> mouse aims, W/S walk, A/D turn, hold the mouse button to grab, let go to throw, Space stomps, click the left panel for settings. R resets everything, X blood, H height, N day or night, G graphics, C colour look, B motion blur, V vignette, [ and ] arm sensitivity, Esc pauses.
   </div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.125.2/build/three.min.js"></script>
 <script>
 /* =====================================================================================
-   ONE ARM  -  STAGE 1: cockpit, walking, the arm, one breakable house
+   ONE ARM  -  STAGE 3: a whole town to flatten
 
    Rules this file follows so the Oculus Go can run it:
    - Old-browser JavaScript only: no "?.", no "??", no modules.
@@ -59,7 +59,7 @@ if (!window.THREE) { setStatus('Three.js did not load. Check the internet connec
 // 1. TUNING - the numbers worth playing with
 // =====================================================================
 var T = {
-  EYE: 13,             // metres from the ground to your eyes
+  EYE: 10,             // metres from the ground to your eyes (the Height button changes this)
   WALK: 4.5,           // walking speed, m/s
   STRIDE: 4.6,         // metres per full left+right cycle
   SNAP: 30,            // degrees per snap turn
@@ -77,13 +77,13 @@ var T = {
   MAX_PILES: 70,
   MAX_DUST: 80,
   HOLD_LIMIT: 1, WALL_LIMIT: 1,       // how many chunks sideways a house can bridge before it gives way
-  EDGE: 40             // edge of the map
+  EDGE: 54             // edge of the map
 };
 var SENS = [                       // arm sensitivity 1..5
   { speed: 0.6, gain: 1.0 }, { speed: 0.8, gain: 1.0 }, { speed: 1.0, gain: 1.0 },
   { speed: 1.35, gain: 1.15 }, { speed: 1.75, gain: 1.3 }   // gain = small wrist move, bigger arm move
 ];
-var settings = { sens: 3, vignette: true, fps: true, day: true, fancy: true, look: 0, blur: true, blood: true };
+var settings = { sens: 3, vignette: true, fps: true, day: true, fancy: true, look: 0, blur: true, blood: true, height: 1 };
 try { var sv = JSON.parse(localStorage.getItem('onearm') || '{}');
   if (sv.sens >= 1 && sv.sens <= 5) settings.sens = Math.round(sv.sens);
   if (typeof sv.vignette === 'boolean') settings.vignette = sv.vignette;
@@ -92,8 +92,10 @@ try { var sv = JSON.parse(localStorage.getItem('onearm') || '{}');
   if (typeof sv.fancy === 'boolean') settings.fancy = sv.fancy;
   if (typeof sv.blur === 'boolean') settings.blur = sv.blur;
   if (typeof sv.blood === 'boolean') settings.blood = sv.blood;
+  if (sv.height >= 0 && sv.height <= 2) settings.height = Math.round(sv.height);
   if (sv.look >= 0 && sv.look <= 4) settings.look = Math.round(sv.look);
 } catch (e) {}
+var HEIGHTS = [{ n: 'low', y: 8.6 }, { n: 'mid', y: 10 }, { n: 'high', y: 13 }]; T.EYE = HEIGHTS[settings.height].y;
 function saveSettings() { try { localStorage.setItem('onearm', JSON.stringify(settings)); } catch (e) {} }
 
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -122,7 +124,7 @@ camera.rotation.order = 'YXZ';
 // rig = the mech. seat = you inside it. The seat gets twisted once at the start, so the
 // cockpit faces whichever way you were looking when you pressed ENTER VR.
 var rig = new THREE.Group(), seat = new THREE.Group();
-rig.position.set(0, T.EYE, 27);
+rig.position.set(9, T.EYE, 21);
 rig.add(seat); seat.add(camera); scene.add(rig);
 window.addEventListener('resize', function () {
   if (state.vr) return;
@@ -404,8 +406,20 @@ function Pool(geo, max, painted) {
 Pool.prototype.set = function (i, pos, quat, scl) { this.mat(i, tmpM.compose(pos, quat, scl)); };
 Pool.prototype.mat = function (i, m) { this.mesh.setMatrixAt(i, m); if (i < this.lo) this.lo = i; if (i > this.hi) this.hi = i; };
 Pool.prototype.paint = function (i, r, g, b) { var a = this.mesh.instanceColor; a.setXYZ(i, r, g, b); a.needsUpdate = true; };
+// CHUNK POOLS work like a full bus: only seats in use get drawn. When someone gets off, the last person
+// moves into their seat, so there are never gaps. That way 1,700 bits of town cost nothing until needed.
+function seatPool(geo, max) { var p = new Pool(geo, max, true); p.n = 0; p.own = []; p.mesh.count = 0; p.mesh.visible = false; return p; }
+var seatM = new THREE.Matrix4();
+function getOn(c, p) { c.pool = p; c.i = p.n++; p.own[c.i] = c; p.mesh.count = p.n; p.mesh.visible = true; }
+function getOff(c) {
+  if (c.i < 0) return; var p = c.pool, last = --p.n, a = p.mesh.instanceColor;
+  if (c.i !== last) { var o = p.own[last]; p.mesh.getMatrixAt(last, seatM); p.mat(c.i, seatM); a.setXYZ(c.i, a.getX(last), a.getY(last), a.getZ(last)); a.needsUpdate = true; p.own[c.i] = o; o.i = c.i; }
+  c.i = -1; c.pool = null; p.mesh.count = p.n; p.mesh.visible = p.n > 0;
+}
 Pool.prototype.flush = function () {      // only re-send the matrices that changed
-  if (this.hi < 0) return;
+  if (this.hi < 0) return; var fr = renderer.info.render.frame;
+  if (this.sent === fr) { this.lo = Math.min(this.lo, this.pl); this.hi = Math.max(this.hi, this.ph); }      // last batch never got drawn, so send it again too
+  this.sent = fr; this.pl = this.lo; this.ph = this.hi;
   var a = this.mesh.instanceMatrix; a.updateRange.offset = this.lo * 16; a.updateRange.count = (this.hi - this.lo + 1) * 16;
   a.needsUpdate = true; this.lo = 1e9; this.hi = -1;
 };
@@ -413,21 +427,29 @@ Pool.prototype.flush = function () {      // only re-send the matrices that chan
 // =====================================================================
 // 5. THE PLACE: ground, sky, trees, lamps
 // =====================================================================
-var LAMPS = [[-26, 12.4, 0], [-10, 12.4, 0], [2.6, 12.4, 0], [19, 12.4, 0], [-18, 21.6, 0], [-4, 21.6, 0], [12, 21.6, 0], [28, 21.6, 0], [-20, -14, 0], [14, -17, 0]];     // x, z, facing
+// ---- THE TOWN PLAN ----  x, z, facing (0 = +z, PI = -z), storeys, kind, wall paint, roof paint
+var CREAM = [0.95, 0.87, 0.72], CLAY = [0.64, 0.42, 0.34], SLATE = [0.40, 0.45, 0.50], BRICK = [0.78, 0.50, 0.41], SAGE = [0.72, 0.78, 0.66], SAND = [0.90, 0.76, 0.56], DUSK = [0.66, 0.72, 0.78], RUSTR = [0.55, 0.33, 0.28];
+var PLAN = [
+  [0, 0, 0, 2, 'home', CREAM, CLAY], [-24, 0, 0, 1, 'home', SAGE, SLATE], [-43, 0, 0, 2, 'home', BRICK, SLATE],
+  [-43, 33, 1, 1, 'home', SAND, CLAY], [-26, 33, 1, 2, 'home', DUSK, RUSTR], [-9, 33, 1, 3, 'shop', BRICK, SLATE], [6, 33, 1, 2, 'shop', CREAM, SLATE], [21, 33, 1, 3, 'shop', SAND, SLATE], [37, 33, 1, 2, 'home', SAGE, CLAY],
+  [-40, -17, 1, 2, 'home', SAND, RUSTR], [-20, -17, 1, 2, 'home', CREAM, SLATE], [0, -17, 1, 1, 'home', BRICK, CLAY], [19, -17, 1, 2, 'home', DUSK, CLAY], [36, -17, 1, 3, 'shop', CREAM, SLATE] ];
+var LAMPS = [[-32, 12.4, 0], [-10, 12.4, 0], [2.6, 12.4, 0], [19, 12.4, 0], [-18, 21.6, 0], [-1.5, 21.6, 0], [13.5, 21.6, 0], [30, 21.6, 0], [-10, -23.4, 0], [10, -23.4, 0]];     // x, z, facing
+// Rectangles on the ground: x1, z1, x2, z2, colour. The same list paints the ground AND tells the grass where not to grow.
+var FLAT = [[-80, 13.2, 80, 20.8, '#77736f'], [-80, 11.6, 80, 13.2, '#c2b9a7'], [-80, 20.8, 80, 22.2, '#c2b9a7'], [-80, -31.4, 80, -24.6, '#77736f'], [-80, -24.6, 80, -23, '#c2b9a7'], [-80, -33, 80, -31.4, '#c2b9a7'], [44.6, -80, 51.4, 80, '#77736f'],
+  [6.6, -2, 10, 13.2, '#a59c8d'], [20.6, -6.4, 35.4, 6.4, '#b3a687'], [21, -6, 35, 6, '#dccfae']];
+PLAN.forEach(function (h) { var f = h[2] ? -1 : 1, a = h[1] + f * 4, b = h[1] + f * (h[1] === 33 ? 10.9 : h[1] === -17 ? 6.1 : 11.7); FLAT.push([h[0] - 0.75, Math.min(a, b), h[0] + 0.75, Math.max(a, b), '#d6c6a4']); FLAT.push([h[0] - 5.6, h[1] - 4.6, h[0] + 5.6, h[1] + 4.6, '#9a8f7c']); });
 var groundTex, groundMesh;
+var maskTex = (function () { var n = 320, d = new Uint8Array(n * n * 4), i; for (i = 0; i < d.length; i++) d[i] = 255; FLAT.forEach(function (q) { for (var z = Math.max(0, Math.floor((q[1] + 80) * 2) - 1); z < Math.min(n, (q[3] + 80) * 2 + 1); z++) for (var x = Math.max(0, Math.floor((q[0] + 80) * 2) - 1); x < Math.min(n, (q[2] + 80) * 2 + 1); x++) d[(z * n + x) * 4] = 0; });
+  var t = new THREE.DataTexture(d, n, n, THREE.RGBAFormat); t.needsUpdate = true; return t; })();
 (function ground() {
   function paint(night) { seed = 31; return canvasTex(1024, 1024, function (g, w) {
     var W = 160, k = w / W, i; function R(x1, z1, x2, z2, c) { g.fillStyle = c; g.fillRect((x1 + W / 2) * k, (z1 + W / 2) * k, (x2 - x1) * k, (z2 - z1) * k); }
     R(-80, -80, 80, 80, '#8a9a50');
     for (i = -40; i < 40; i++) for (var gj = -40; gj < 40; gj++) { g.globalAlpha = srnd(0, 0.13); R(i * 2, gj * 2, i * 2 + 2, gj * 2 + 2, srnd(0, 1) < 0.5 ? '#6f8443' : '#a7ae62'); }     // blocky lawn squares
     g.globalAlpha = 1;
-    R(-80, 11.6, 80, 13.2, '#c2b9a7'); R(-80, 20.8, 80, 22.2, '#c2b9a7');         // footpaths
-    R(-80, 13.2, 80, 20.8, '#77736f');                                            // road
-    R(-80, 13.2, 80, 13.45, '#a5a298'); R(-80, 20.55, 80, 20.8, '#a5a298');       // kerbs
-    for (i = -80; i < 80; i += 4) R(i, 16.92, i + 2, 17.08, '#e4dcc4');
+    FLAT.forEach(function (q) { R(q[0], q[1], q[2], q[3], q[4]); });
+    for (i = -80; i < 80; i += 4) { R(i, 16.92, i + 2, 17.08, '#e4dcc4'); R(i, -28.08, i + 2, -27.92, '#e4dcc4'); R(47.92, i, 48.08, i + 2, '#e4dcc4'); }
     for (i = -80; i < 80; i += 1.6) { R(i, 11.6, i + 0.06, 13.2, '#a0978a'); R(i, 20.8, i + 0.06, 22.2, '#a0978a'); }
-    R(6.6, -2, 10, 13.2, '#a59c8d'); R(-1.7, 4, -0.3, 11.6, '#d6c6a4'); R(20.6, -6.4, 35.4, 6.4, '#b3a687'); R(21, -6, 35, 6, '#dccfae');           // drive and front path
-    for (i = 0; i < 60; i++) { g.globalAlpha = srnd(0.03, 0.1); var rx = srnd(-80, 78), rz = srnd(13.4, 20); R(rx, rz, rx + srnd(0.2, 3), rz + srnd(0.1, 0.5), srnd(0, 1) < 0.7 ? '#1d1e20' : '#77797b'); }
     g.globalAlpha = 1;
     if (night) LAMPS.forEach(function (l) {                                                  // lamp light is painted on, so it costs nothing
       var cx = (l[0] + W / 2) * k, cz = (l[1] + W / 2) * k, gr = g.createRadialGradient(cx, cz, 0, cx, cz, 9 * k);
@@ -465,8 +487,8 @@ var QI = new THREE.Quaternion(), ONE = V(1, 1, 1), UP = V(0, 1, 0);
     g.tri([[Math.cos(b) * h[2], h[0], Math.sin(b) * h[2]], [Math.cos(a) * h[2], h[0], Math.sin(a) * h[2]], [0, h[1], 0]], { c: k % 2 ? [0.29, 0.41, 0.33] : [0.24, 0.35, 0.29] }); } });
   var P = new Pool(g.build(), 74, false), q = new THREE.Quaternion();
   for (i = 0; i < 74; i++) {
-    var an = i / 74 * 6.283 + srnd(-0.04, 0.04), r = srnd(60, 80), x = Math.cos(an) * r, z = Math.sin(an) * r;
-    if (z > 9 && z < 25) z = z < 17 ? 7 - srnd(0, 4) : 27 + srnd(0, 4);
+    var an = i / 74 * 6.283 + srnd(-0.04, 0.04), r = srnd(82, 98), x = Math.cos(an) * r, z = Math.sin(an) * r;
+    if (z > 9 && z < 25) z = z < 17 ? 7 - srnd(0, 4) : 27 + srnd(0, 4); if (z > -35 && z < -21) z = -38; if (x > 41 && x < 55) x = 58;
     var s = srnd(0.8, 1.45); q.setFromAxisAngle(UP, srnd(0, 6)); P.set(i, V(x, 0, z), q, V(s, s * srnd(0.9, 1.2), s));
   }
   P.flush();
@@ -474,9 +496,9 @@ var QI = new THREE.Quaternion(), ONE = V(1, 1, 1), UP = V(0, 1, 0);
 
 // Skyline: plain brick boxes with a few lights on. All one mesh, one draw call. Stage 3 swaps in the real town.
 (function skyline() {
-  var g = new Geo(), B = [[-30, -50, 15, 11], [-11, -54, 18, 15], [9, -51, 13, 9], [27, -54, 17, 13], [50, -36, 16, 10], [54, -14, 18, 14], [-52, -30, 17, 13], [-55, -8, 15, 9], [-52, 36, 16, 12], [52, 38, 16, 11], [-24, 52, 18, 12], [3, 55, 16, 9], [26, 52, 17, 14]];
+  var g = new Geo(), B = [[-42, -50, 17, 13], [-20, -53, 18, 16], [2, -50, 16, 11], [24, -53, 19, 14], [70, -38, 18, 12], [72, -8, 19, 15], [70, 34, 17, 12], [-70, -34, 18, 14], [-72, -8, 17, 11], [-70, 36, 18, 13], [-36, 62, 19, 14], [-10, 64, 18, 11], [16, 62, 19, 15], [40, 64, 17, 12]];
   B.forEach(function (b, n) {
-    var w = b[2], h = b[3], c = [[0.72, 0.51, 0.42], [0.85, 0.77, 0.64], [0.62, 0.66, 0.60], [0.79, 0.65, 0.50]][n % 4], x, y, yaw = Math.abs(b[0]) > 40 ? (b[0] > 0 ? -1 : 1) * Math.PI / 2 : b[1] > 0 ? Math.PI : 0;
+    var w = b[2], h = b[3], c = [[0.72, 0.51, 0.42], [0.85, 0.77, 0.64], [0.62, 0.66, 0.60], [0.79, 0.65, 0.50]][n % 4], x, y, yaw = Math.abs(b[0]) > 60 ? (b[0] > 0 ? -1 : 1) * Math.PI / 2 : b[1] > 0 ? Math.PI : 0;
     g.at(b[0], 0, b[1], 0, yaw, 0).box(0, h / 2, 0, w, h, 11, { c: c, skip: [5] }).box(0, h + 0.3, 0, w + 0.8, 0.9, 11.8, { c: [0.74, 0.70, 0.63] });
     var aw = [[0.60, 0.28, 0.23], [0.27, 0.42, 0.41], [0.74, 0.56, 0.30]][n % 3];      // shopfront + stripy awning
     g.box(0, 1.6, 5.55, w - 3, 2.6, 0.12, { c: [0.10, 0.13, 0.16], glow: -1, skip: [1, 5] }); for (x = 0; x < 8; x++) g.box(-w / 2 + 1.2 + (x + 0.5) * (w - 2.4) / 8, 3.3, 6.2, (w - 2.4) / 8, 0.3, 1.6, { c: x % 2 ? [0.90, 0.85, 0.74] : aw });
@@ -494,7 +516,7 @@ var scatter = (function () {
   var HEAD = ['attribute vec2 aCell; uniform float uN; uniform float uS; uniform vec3 uRig; uniform float uTime; uniform vec3 uLo; uniform vec3 uHi; uniform vec3 uSun; uniform vec3 uSunD; uniform float uDay; varying vec3 vC; varying vec3 vW; varying vec3 vN;',
     'vec4 hash(vec2 p){ vec4 q = fract(vec4(p.xyx, p.y)*vec4(0.1031,0.1030,0.0973,0.1099)); q += dot(q, q.wzxy + 33.33); return fract((q.xxyz + q.yzzw)*q.zywx); }',
     'float box2(vec2 p, vec2 a, vec2 b){ vec2 s = step(a,p)*step(p,b); return s.x*s.y; }',
-    'float grows(vec2 p){ return (1.0 - box2(p,vec2(20.3,-6.7),vec2(35.7,6.7))) * (1.0 - max(max(box2(p,vec2(-999.0,11.2),vec2(999.0,22.6)), box2(p,vec2(-5.8,-4.8),vec2(5.8,4.8))), max(box2(p,vec2(-2.0,4.0),vec2(0.0,11.7)), box2(p,vec2(6.3,-2.4),vec2(10.3,13.4))))); }',   // not on the road, house, path or drive
+    'uniform sampler2D uMask; float grows(vec2 p){ return texture2D(uMask, (p + 80.0)/160.0).r; }',      // a tiny map of where grass is allowed
     'void main(){ float span = uN*uS; vec2 c = mod(aCell*uS - uRig.xz, span) - span*0.5 + uRig.xz; vec2 id = floor(c/uS + 0.5); vec4 h = hash(id + 200.0), k = hash(id + 517.0);',
     '  vec2 at = (id + (h.xy-0.5)*0.95)*uS; float far = length(at - uRig.xz), size = grows(at)*(1.0 - smoothstep(span*0.36, span*0.49, far));',
     '  float a = h.z*6.283; mat2 R = mat2(cos(a), sin(a), -sin(a), cos(a)); vec3 p = position; vec3 n = normal;'].join('\n');
@@ -506,7 +528,7 @@ var scatter = (function () {
   function field(pos, nor, tip, N, S, body, order) {
     var g = new THREE.InstancedBufferGeometry(), cells = [], i; g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     for (i = 0; i < N * N; i++) cells.push(i % N, Math.floor(i / N)); g.setAttribute('aCell', new THREE.InstancedBufferAttribute(new Float32Array(cells), 2)); g.instanceCount = N * N;
-    var m = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: THREE.DoubleSide, vertexShader: HEAD + body + LIT, fragmentShader: FS, uniforms: { uN: { value: N }, uS: { value: S }, uRig: U.uRig, uTime: U.uTime, uLo: U.uLo, uHi: U.uHi, uSun: U.uSun, uSunD: U.uSunD, uDay: U.uDay, uLP: U.uLP, uLD: U.uLD, uLI: U.uLI, uFog: U.uFog, uFogK: U.uFogK, uLift: U.uLift, uGain: U.uGain, uCS: U.uCS } }));
+    var m = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: THREE.DoubleSide, vertexShader: HEAD + body + LIT, fragmentShader: FS, uniforms: { uMask: { value: maskTex }, uN: { value: N }, uS: { value: S }, uRig: U.uRig, uTime: U.uTime, uLo: U.uLo, uHi: U.uHi, uSun: U.uSun, uSunD: U.uSunD, uDay: U.uDay, uLP: U.uLP, uLD: U.uLD, uLI: U.uLI, uFog: U.uFog, uFogK: U.uFogK, uLift: U.uLift, uGain: U.uGain, uCS: U.uCS } }));
     m.frustumCulled = false; m.renderOrder = order; scene.add(m); return m;
   }
   // a tuft = five pointy blades fanned out
@@ -539,15 +561,16 @@ var SX = -0.6, SZ = -0.667;
 function shadowMat() { return new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
   vertexShader: 'void main(){ vec4 p = vec4(position,1.0);\n#ifdef USE_INSTANCING\n p = instanceMatrix*p;\n#endif\n gl_Position = projectionMatrix*modelViewMatrix*p; }', fragmentShader: 'void main(){ gl_FragColor = vec4(0.10,0.12,0.17,0.34); }' }); }
 var blobs = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 14).rotateX(-Math.PI / 2), shadowMat(), 24); blobs.frustumCulled = false; blobs.renderOrder = 10; scene.add(blobs);
-var hShade = new THREE.Mesh(new THREE.BufferGeometry(), shadowMat()), hShadeAt = -1; hShade.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(18), 3)); hShade.geometry.setIndex([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5]); hShade.frustumCulled = false; hShade.renderOrder = 10; scene.add(hShade);
+var hShade = new THREE.Mesh(new THREE.BufferGeometry(), shadowMat()); hShade.frustumCulled = false; hShade.renderOrder = 10; scene.add(hShade);
+(function () { var n = PLAN.length, ix = []; for (var i = 0; i < n; i++) [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5].forEach(function (k) { ix.push(i * 6 + k); }); hShade.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 18), 3)); hShade.geometry.setIndex(ix); })();
 function updateShadows() {
   blobs.visible = hShade.visible = settings.day; if (!settings.day) return;
   var n = 0, i, p; function blob(x, h, z, rx, rz) { blobs.setMatrixAt(n++, tmpM.makeScale(rx, 1, rz).setPosition(x + h * SX, 0.035 + n * 0.001, z + h * SZ)); }
   for (i = 0; i < props.length; i++) { p = props[i]; if (p.kind === 'tree') { if (p.down) blob(0, 0, 0, 0, 0); else blob(p.x, 5, p.z, 3.5, 3.5); } else if (p.kind === 'car') { var side = Math.abs(Math.sin(p.yaw)) > 0.5; blob(p.x, 0.5, p.z, side ? 2.9 : 1.5, side ? 1.5 : 2.9); } }
-  blob(rig.position.x, 11, rig.position.z, 3.6, 3.6); blob(arm.tip.x, arm.tip.y, arm.tip.z, 1.7, 1.7); for (i = 0; i < people.length; i++) if (people[i].mode !== 'gone' && people[i].mode !== 'flat') blob(people[i].P[2].x, people[i].P[2].y, people[i].P[2].z, 0.62, 0.62); blob(arm.elbow.x, arm.elbow.y, arm.elbow.z, 1.3, 1.3);
+  blob(rig.position.x, T.EYE - 2, rig.position.z, 3.6, 3.6); blob(arm.tip.x, arm.tip.y, arm.tip.z, 1.7, 1.7); for (i = 0; i < people.length; i++) if (people[i].mode !== 'gone' && people[i].mode !== 'flat') blob(people[i].P[2].x, people[i].P[2].y, people[i].P[2].z, 0.62, 0.62); blob(arm.elbow.x, arm.elbow.y, arm.elbow.z, 1.3, 1.3);
   blobs.count = n; blobs.instanceMatrix.needsUpdate = true;
-  var k = clamp((house.standing / house.total - 0.15) / 0.7, 0, 1) * 6; if (Math.abs(k - hShadeAt) > 0.05) { hShadeAt = k; var a = SX * k, b = SZ * k;
-    [[5.3, 4.3], [5.3, -4.3], [5.3 + a, -4.3 + b], [-5.3 + a, -4.3 + b], [-5.3 + a, 4.3 + b], [-5.3, 4.3]].forEach(function (c, j) { hShade.geometry.attributes.position.setXYZ(j, c[0], 0.03, c[1]); }); hShade.geometry.attributes.position.needsUpdate = true; }
+  for (var h = 0; h < houses.length; h++) { var H = houses[h], k = clamp((H.standing / H.total - 0.15) / 0.7, 0, 1) * (H.tall + 0.4); if (H.shade !== undefined && Math.abs(k - H.shade) < 0.05) continue; H.shade = k; var a = SX * k, b = SZ * k, at = hShade.geometry.attributes.position;
+    [[5.3, 4.3], [5.3, -4.3], [5.3 + a, -4.3 + b], [-5.3 + a, -4.3 + b], [-5.3 + a, 4.3 + b], [-5.3, 4.3]].forEach(function (c, j) { at.setXYZ(h * 6 + j, H.x + c[0], 0.03, H.z + c[1]); }); at.needsUpdate = true; }
 }
 
 // DAY / NIGHT: nothing is rebuilt, we just hand the shaders different numbers
@@ -679,17 +702,65 @@ var TYPES = {
       .box(-1.02, 0.12, 0.06, 0.36, 0.56, 1.1, { c: R1, m: LEATHER }).box(1.02, 0.12, 0.06, 0.36, 0.56, 1.1, { c: R1, m: LEATHER }).build(); } },
   table: { h: [0.7, 0.4, 0.45], max: 6, geo: function () { return new Geo().box(0, 0.33, 0, 1.4, 0.08, 0.9, { c: TIMBER, q: Q_WOOD }).box(-0.55, -0.05, 0, 0.1, 0.7, 0.7, { c: TIMBER }).box(0.55, -0.05, 0, 0.1, 0.7, 0.7, { c: TIMBER }).build(); } }
 };
-Object.keys(TYPES).forEach(function (k) { TYPES[k].pool = new Pool(TYPES[k].geo(), TYPES[k].max, true); });
+TYPES.flat = { h: [1, 0.12, 1], geo: function () { return new Geo().box(0, 0, 0, 2, 0.26, 2, { c: [1, 1, 1], tint: 1, q: Q_METAL, m: [0.8, 0] }).build(); } };
+TYPES.para = { h: [1, 0.36, 0.17], geo: function () { return new Geo().box(0, -0.06, 0, 2, 0.6, 0.3, { c: [1, 1, 1], tint: 1 }).box(0, 0.29, 0, 2.06, 0.14, 0.44, { c: TRIM }).build(); } };
+Object.keys(TYPES).forEach(function (k) { TYPES[k].pool = seatPool(TYPES[k].geo(), k === 'wall' ? 760 : /win/.test(k) ? 260 : /roof|floor/.test(k) ? 380 : 170); });
+// LEVEL OF DETAIL. 2 = full bricks (near you)   1 = broken house far away: every chunk is just a box   0 = untouched and far: part of one merged mesh
+var FAR = { brick: seatPool(new Geo().box(0, 0, 0, 1, 1, 1, { c: [1, 1, 1], tint: 1, face: { 0: { q: Q_BOARD, tint: 1, uv: [0.06, 0, 0.94, 1] }, 1: { c: INNER, q: Q_BOARD, uv: [0.06, 0, 0.94, 1] } } }).build(), 900), plain: seatPool(new Geo().box(0, 0, 0, 1, 1, 1, { c: [1, 1, 1], tint: 1 }).build(), 900),
+  win: seatPool(new Geo().box(0, 0, 0, 1, 1, 1, { c: [1, 1, 1], tint: 1 }).box(0, 0, 0, 0.62, 0.5, 1.08, { c: [0.12, 0.17, 0.22], glow: -1, skip: [2, 3, 4, 5] }).build(), 300) };
+var FARC = { floor: TIMBER, inner: INNER }, unitM = new THREE.Matrix4(), unitS = V(1, 1, 1);
+function poolFor(c, lod) { if (lod === 2 || /gab/.test(c.type)) return TYPES[c.type].pool; if (!c.blocks) return null; return /wall|door/.test(c.type) ? FAR.brick : /win/.test(c.type) ? FAR.win : FAR.plain; }
+function drawChunk(c, m) {              // put a chunk on screen, whatever detail level its house is at
+  if (c.i < 0) { if (!c.house.lod) return; var p = poolFor(c, c.house.lod); if (!p) return; getOn(c, p); tintChunk(c); }
+  if (c.pool === FAR.brick || c.pool === FAR.plain || c.pool === FAR.win) c.pool.mat(c.i, unitM.copy(m).scale(unitS.set(c.h[0] * 2, c.h[1] * 2, c.h[2] * 2))); else c.pool.mat(c.i, m);
+}
+function tintChunk(c) { if (c.i < 0) return; var k = c.col || c.paint, f = c.pool === FAR.plain && FARC[c.type]; if (f) c.pool.paint(c.i, f[0], f[1], f[2]); else c.pool.paint(c.i, c.pool === FAR.win ? Math.abs(k[0]) : k[0], k[1], k[2]); }
+function setLod(H, lod) {
+  if (H.lod === lod) return; var was = H.lod; H.lod = lod; if (!was || !lod) farDirty = true;
+  for (var i = 0; i < H.chunks.length; i++) { var c = H.chunks[i]; if (c.state === 3) continue; if (lod && c.i >= 0 && c.pool === poolFor(c, lod)) continue; getOff(c); if (lod) drawChunk(c, tmpM.compose(c.p, c.q, unitS.set(c.s, c.s, c.s))); }
+}
+function wake(H) { H.touched = true; if (!H.lod) setLod(H, Math.abs(H.x - rig.position.x) + Math.abs(H.z - rig.position.z) < 34 ? 2 : 1); }
+var farDirty = true, farMesh = null, lodT = 0;
+function updateLod(dt) {
+  lodT -= dt; if (lodT <= 0) { lodT = 0.2; for (var i = 0; i < houses.length; i++) { var H = houses[i], dx = H.x - rig.position.x, dz = H.z - rig.position.z, d = Math.sqrt(dx * dx + dz * dz), near = d < (H.lod === 2 ? 27 : 24); setLod(H, near ? 2 : H.touched ? 1 : 0); } }
+  if (farDirty) { farDirty = false; var ix = farMesh.geometry.index, n = 0; houses.forEach(function (H) { if (H.lod) return; ix.array.set(H.farIx, n); n += H.farIx.length; }); ix.needsUpdate = true; farMesh.geometry.setDrawRange(0, n); farMesh.visible = n > 0; }
+}
+function buildFar() {                   // the merged far-away town
+  var g = new Geo(), F = [1, 2, 3, 4, 5], T1 = [0, 1, 2, 3, 5];
+  houses.forEach(function (H) {
+    var start = g.i.length, P = H.paint, L = layoutOf(H), base = new THREE.Matrix4().makeRotationY(H.yaw).setPosition(H.x, 0, H.z), top = H.tall, st, i, r, q;
+    function side(k) { var a = k < 5 ? [-4 + k * 2, 4, 0] : k < 9 ? [5, 3 - (k - 5) * 2, Math.PI / 2] : k < 14 ? [4 - (k - 9) * 2, -4, Math.PI] : [-5, -3 + (k - 14) * 2, -Math.PI / 2]; g.at(a[0], 0, a[1], 0, a[2], 0); g.m.premultiply(base); }
+    for (i = 0; i < 18; i++) { side(i); for (st = 0; st < H.ST; st++) { var y = 0.3 + st * 2.8, t = L[st][i];
+        for (r = 0; r < 2; r++) g.box(0, y + 0.7 + r * 1.4, 0, 2, 1.4, 0.3, { c: P, q: Q_BOARD, uv: [0.06, 0, 0.94, 1], skip: F });
+        if (t === 'door') g.box(0, y + 1.05, 0.02, 1.04, 2.1, 0.32, { c: [0.68, 0.27, 0.20], skip: F });
+        else if (t) { g.box(0, y + 1.4, 0.02, 1.24, 1.4, 0.32, t === 'winlit' ? { c: [1, 0.70, 0.34], glow: 1, skip: F } : { c: [0.12, 0.17, 0.22], glow: -1, skip: F }); g.box(0, y + 0.66, 0.2, 1.5, 0.16, 0.26, { c: TRIM, skip: [1, 2, 3, 5] }); g.box(0, y + 2.16, 0.16, 1.5, 0.18, 0.12, { c: TRIM, skip: F }); g.box(0, y + 1.4, 0.07, 0.1, 1.4, 0.26, { c: TRIM, skip: F }); } }
+      if (H.shop) g.box(0, top + 0.36, 0, 2.06, 0.72, 0.4, { c: TRIM, skip: [1, 2, 3, 5] }); }
+    if (H.shop) { g.m.copy(base); g.box(0, top, 0, 10, 0.26, 8, { c: H.roofPaint, skip: T1 }); }
+    else { for (q = -1; q < 2; q += 2) { g.at(q * 5, top, 0, 0, q * Math.PI / 2, 0); g.m.premultiply(base); for (i = 0; i < 4; i++) { var h0 = (2 - Math.abs(i - 2)) * RISE / 2, h1 = (2 - Math.abs(i - 1)) * RISE / 2; triAt(g, [[-4 + i * 2, 0, 0.15], [-2 + i * 2, 0, 0.15], [-2 + i * 2, h1, 0.15], [-4 + i * 2, h0, 0.15]], P); } }
+      for (q = -1; q < 2; q += 2) { var mo = (HALF + OVER) / 2; g.at(0, top + (HALF - mo) / HALF * RISE + 0.12, q * mo, q * SLOPE, 0, 0); g.m.premultiply(base); g.box(0, 0, 0, 10.8, 0.16, PANEL * 3, { c: [H.roofPaint[0] * 0.62, H.roofPaint[1] * 0.62, H.roofPaint[2] * 0.62], skip: [5] }); }
+      for (q = -1; q < 2; q += 2) for (i = 0; i < 20; i++) for (r = 0; r < 9; r++) { var out = HALF + OVER - (r + 0.5) * (HALF + OVER) / 9; g.at((-9.5 + i) * 0.54, top + (HALF - out) / HALF * RISE + 0.22, q * out, q * SLOPE, 0, 0); g.m.premultiply(base); var k = (i + r) % 2 ? 1.06 : 0.9, C = H.roofPaint; g.box(0, 0, 0, 0.5, 0.06, PANEL / 3 - 0.06, { c: [C[0] * k, C[1] * k, C[2] * k], skip: T1 }); } }
+    H.farIx = g.i.slice(start);
+  });
+  farMesh = new THREE.Mesh(g.build(), worldMat(atlas)); farMesh.geometry.setIndex(new THREE.BufferAttribute(new (g.p.length / 3 > 65535 ? Uint32Array : Uint16Array)(g.i), 1)); farMesh.frustumCulled = false; farMesh.renderOrder = 3; scene.add(farMesh);
+}
+function triAt(g, pts, c) { var n0 = g.p.length / 3; g.tri(pts, { c: c, q: Q_BOARD }); for (var i = n0; i < g.p.length / 3; i++) { gv.set(g.p[i * 3], g.p[i * 3 + 1], g.p[i * 3 + 2]).applyMatrix4(g.m); gn.set(g.n[i * 3], g.n[i * 3 + 1], g.n[i * 3 + 2]).transformDirection(g.m); g.p[i * 3] = gv.x; g.p[i * 3 + 1] = gv.y; g.p[i * 3 + 2] = gv.z; g.n[i * 3] = gn.x; g.n[i * 3 + 1] = gn.y; g.n[i * 3 + 2] = gn.z; } }
 
-function makeHouse(ox, oz, yaw, paint, roofPaint) {
-  var H = { x: ox, z: oz, r: 8.5, chunks: [], total: 0, standing: 0, groundWalls: 0, dirty: false, power: 1, flicker: 0, hits: 0 };
+// Where the windows and door go. Shops get a wall of glass downstairs.
+function layoutOf(H) {
+  var a = [{ 0: 'winlit', 1: 'win', 2: 'door', 4: 'winlit', 6: 'win', 10: 'win', 12: 'winlit', 15: 'win' }, { 0: 'win', 2: 'winlit', 4: 'win', 6: 'winlit', 9: 'win', 11: 'win', 13: 'winlit', 15: 'win' }, { 0: 'winlit', 1: 'win', 3: 'win', 4: 'winlit', 7: 'win', 10: 'win', 12: 'win', 16: 'winlit' }],
+    b = [{ 0: 'win', 2: 'door', 3: 'winlit', 4: 'win', 7: 'win', 9: 'winlit', 12: 'win', 16: 'win' }, { 0: 'winlit', 1: 'win', 3: 'win', 4: 'winlit', 7: 'win', 10: 'winlit', 12: 'win', 15: 'winlit' }, a[2]], L = H.id % 2 ? b : a;
+  if (H.shop) L = [{ 0: 'winlit', 1: 'winlit', 2: 'door', 3: 'winlit', 4: 'winlit', 11: 'door', 6: 'win', 16: 'win' }, L[1], L[2]]; return L;
+}
+function makeHouse(ox, oz, yaw, paint, roofPaint, ST, shop, id) {      // ST = storeys. Same 10 x 8 m footprint for all, very different buildings
+  var H = { x: ox, z: oz, r: 8.5, chunks: [], total: 0, standing: 0, groundWalls: 0, dirty: false, power: 1, flicker: 0, hits: 0, id: id, ST: ST, shop: shop, yaw: yaw, paint: paint, roofPaint: roofPaint, lod: 0, touched: false, tall: 0.3 + ST * 2.8, over: [] }, RW = ST * 2;
   var baseQ = new THREE.Quaternion().setFromAxisAngle(UP, yaw), byKey = {}, q2 = new THREE.Quaternion();
+  H.tint = function (type) { return type === 'roof' || type === 'flat' ? roofPaint : paint; };
   function add(type, key, x, y, z, ry, o) {
-    o = o || {}; var ty = TYPES[type], c = { type: type, pool: ty.pool, i: ty.pool.used++, h: ty.h, house: H,
+    o = o || {}; var ty = TYPES[type], c = { type: type, pool: null, i: -1, col: null, h: ty.h, house: H,
       home: V(x, y, z).applyQuaternion(baseQ).add(V(ox, 0, oz)), homeQ: baseQ.clone().multiply(q2.setFromEuler(new THREE.Euler(o.rx || 0, ry || 0, 0, 'YXZ'))),
       p: V(0, 0, 0), q: new THREE.Quaternion(), iq: new THREE.Quaternion(), v: V(0, 0, 0), w: V(0, 0, 0), s: 1,
-      below: [], above: [], side: [], load: 0, cap: 99, age: 0, off: V(0, 0, 0), q0: new THREE.Quaternion(), brick: /wall|win|door|inner|gab/.test(type), ground: !!o.ground, state: 0, hp: 1, cost: 0, limit: type === 'roof' || type === 'floor' ? T.HOLD_LIMIT : T.WALL_LIMIT, wait: 0, still: 0, restOn: null, blocks: !o.soft,
-      paint: type === 'roof' ? roofPaint : paint };
+      below: [], above: [], side: [], load: 0, cap: 99, age: 0, off: V(0, 0, 0), q0: new THREE.Quaternion(), brick: /wall|win|door|inner|gab|para/.test(type), ground: !!o.ground, state: 0, hp: 1, cost: 0, limit: type === 'roof' || type === 'floor' || type === 'flat' ? T.HOLD_LIMIT : T.WALL_LIMIT, wait: 0, still: 0, restOn: null, blocks: !o.soft,
+      paint: H.tint(type) };
     H.chunks.push(c); (Array.isArray(key) ? key : [key]).forEach(function (k) { byKey[k] = c; }); return c;
   }
   var K = function (k) { return byKey[k]; };
@@ -702,52 +773,56 @@ function makeHouse(ox, oz, yaw, paint, roofPaint) {
   for (i = 0; i < 4; i++) ring.push([5, 3 - i * 2, Math.PI / 2]);
   for (i = 0; i < 5; i++) ring.push([4 - i * 2, -4, Math.PI]);
   for (i = 0; i < 4; i++) ring.push([-5, -3 + i * 2, -Math.PI / 2]);
-  var LAY = [ { 0: 'winlit', 1: 'win', 2: 'door', 4: 'winlit', 6: 'win', 10: 'win', 12: 'winlit', 15: 'win' },
-              { 0: 'win', 2: 'winlit', 4: 'win', 6: 'winlit', 9: 'win', 11: 'win', 13: 'winlit', 15: 'win' } ];
-  for (st = 0; st < 2; st++) for (i = 0; i < 18; i++) {
+  var LAY = layoutOf(H);
+  for (st = 0; st < ST; st++) for (i = 0; i < 18; i++) {
     var y0 = st * 2.8 + 0.3, R = ring[i], t = LAY[st][i], k0 = 'w' + i + '_' + (st * 2), k1 = 'w' + i + '_' + (st * 2 + 1);
     if (t) add(t, [k0, k1], R[0], y0 + 1.4, R[1], R[2], { ground: st === 0 });
     else { add('wall', k0, R[0], y0 + 0.7, R[1], R[2], { ground: st === 0 }); add('wall', k1, R[0], y0 + 2.1, R[1], R[2]); }
   }
-  for (i = 0; i < 18; i++) for (r = 0; r < 4; r++) { link(K('w' + i + '_' + r), K('w' + (i + 1) % 18 + '_' + r)); if (r) sits(K('w' + i + '_' + r), K('w' + i + '_' + (r - 1))); }
+  for (i = 0; i < 18; i++) for (r = 0; r < RW; r++) { link(K('w' + i + '_' + r), K('w' + (i + 1) % 18 + '_' + r)); if (r) sits(K('w' + i + '_' + r), K('w' + i + '_' + (r - 1))); }
   // a wall through the middle, both storeys, with doorway gaps
-  for (r = 0; r < 4; r++) for (j = 0; j < 4; j++) {
-    if (j === (r < 2 ? 1 : 2)) continue;
+  for (r = 0; r < RW; r++) for (j = 0; j < 4; j++) {
+    if (j === (r % 4 < 2 ? 1 : 2)) continue;
     add('inner', 'n' + j + '_' + r, 1, 0.3 + 0.7 + r * 1.4, 3 - j * 2, Math.PI / 2, { ground: r === 0 });
   }
-  for (r = 0; r < 4; r++) for (j = 0; j < 4; j++) { link(K('n' + j + '_' + r), K('n' + (j + 1) + '_' + r)); if (r) sits(K('n' + j + '_' + r), K('n' + j + '_' + (r - 1))); }
+  for (r = 0; r < RW; r++) for (j = 0; j < 4; j++) { link(K('n' + j + '_' + r), K('n' + (j + 1) + '_' + r)); if (r) sits(K('n' + j + '_' + r), K('n' + j + '_' + (r - 1))); }
   link(K('n0_0'), K('w3_0'));
-  // upstairs floor
-  for (i = 0; i < 5; i++) for (j = 0; j < 4; j++) add('floor', 'f' + i + '_' + j, -4 + i * 2, 3.1, 3 - j * 2, 0);
-  for (i = 0; i < 5; i++) for (j = 0; j < 4; j++) {
-    var f = K('f' + i + '_' + j); link(f, K('f' + (i + 1) + '_' + j)); link(f, K('f' + i + '_' + (j + 1)));
-    if (j === 0) sits(f, K('w' + i + '_1')); if (j === 3) sits(f, K('w' + (13 - i) + '_1'));
-    if (i === 4) sits(f, K('w' + (5 + j) + '_1')); if (i === 0) sits(f, K('w' + (17 - j) + '_1'));
-    if (i === 2 || i === 3) sits(f, K('n' + j + '_1'));
-    if (i === 2) sits(K('n' + j + '_2'), f);
+  // floors (and a flat roof, if it's a shop)
+  for (var lv = 1; lv <= (shop ? ST : ST - 1); lv++) {
+    var FK = 'f' + lv + '_', wr = '_' + (lv * 2 - 1); for (i = 0; i < 5; i++) for (j = 0; j < 4; j++) add(lv === ST ? 'flat' : 'floor', FK + i + '_' + j, -4 + i * 2, 0.3 + lv * 2.8, 3 - j * 2, 0);
+    for (i = 0; i < 5; i++) for (j = 0; j < 4; j++) {
+      var f = K(FK + i + '_' + j); link(f, K(FK + (i + 1) + '_' + j)); link(f, K(FK + i + '_' + (j + 1)));
+      if (j === 0) sits(f, K('w' + i + wr)); if (j === 3) sits(f, K('w' + (13 - i) + wr));
+      if (i === 4) sits(f, K('w' + (5 + j) + wr)); if (i === 0) sits(f, K('w' + (17 - j) + wr));
+      if (i === 2 || i === 3) sits(f, K('n' + j + wr));
+      if (i === 2) sits(K('n' + j + '_' + lv * 2), f);
+    }
   }
+  var top = 0.3 + ST * 2.8, G = ['gabA', 'gabB', 'gabD', 'gabC'], TR = '_' + (RW - 1);
+  if (shop) { for (i = 0; i < 18; i++) { sits(add('para', 'p' + i, ring[i][0], top + 0.36, ring[i][1], ring[i][2]), K('w' + i + TR)); } for (i = 0; i < 18; i++) link(K('p' + i), K('p' + (i + 1) % 18)); }
+  else {
   // triangles at each end, then the roof
-  var top = 5.9, G = ['gabA', 'gabB', 'gabD', 'gabC'];
   for (i = 0; i < 4; i++) {
-    sits(add(G[i], 'gr' + i, 5, top + 0.55, 3 - i * 2, Math.PI / 2), K('w' + (5 + i) + '_3'));
-    sits(add(G[i], 'gl' + i, -5, top + 0.55, -3 + i * 2, -Math.PI / 2), K('w' + (14 + i) + '_3'));
+    sits(add(G[i], 'gr' + i, 5, top + 0.55, 3 - i * 2, Math.PI / 2), K('w' + (5 + i) + TR));
+    sits(add(G[i], 'gl' + i, -5, top + 0.55, -3 + i * 2, -Math.PI / 2), K('w' + (14 + i) + TR));
   }
   for (i = 0; i < 3; i++) { link(K('gr' + i), K('gr' + (i + 1))); link(K('gl' + i), K('gl' + (i + 1))); }
   for (i = 0; i < 5; i++) for (var sd = 0; sd < 2; sd++) for (r = 0; r < 3; r++) {
     var sg = sd ? -1 : 1, out = HALF + OVER - (r + 0.5) * (HALF + OVER) / 3, yy = top + (HALF - out) / HALF * RISE + 0.1;
     var rf = add('roof', 'r' + i + '_' + sd + '_' + r, (-4 + i * 2) * 1.08, yy, sg * out, 0, { rx: sg * SLOPE });
-    if (r === 0) sits(rf, K('w' + (sd ? 13 - i : i) + '_3'));
+    if (r === 0) sits(rf, K('w' + (sd ? 13 - i : i) + TR));
     if (i === 4) sits(rf, K('gr' + clamp(sd ? r === 2 ? 2 : 3 : r === 2 ? 1 : 0, 0, 3)));
     if (i === 0) sits(rf, K('gl' + clamp(sd ? r === 2 ? 1 : 0 : r === 2 ? 2 : 3, 0, 3)));
     if (r) { sits(rf, K('r' + i + '_' + sd + '_' + (r - 1))); link(rf, K('r' + i + '_' + sd + '_' + (r - 1))); }      // each roof panel leans on the one below it
     if (i) link(rf, K('r' + (i - 1) + '_' + sd + '_' + r));
     if (sd && r === 2) link(rf, K('r' + i + '_0_2'));
   }
+  }
   // furniture, so there's something in there when you rip the lid off
-  sits(add('bed', 'b1', -3.6, 3.65, -2.6, 0, { soft: 1 }), K('f0_3')); sits(add('bed', 'b2', 3.4, 3.65, 2.3, Math.PI, { soft: 1 }), K('f4_0'));
-  sits(add('table', 't1', -1.6, 3.65, 2.8, 0, { soft: 1 }), K('f1_0')); add('sofa', 's1', -2.6, 0.85, -3.0, 0, { ground: 1, soft: 1 });
-  sits(add('sofa', 's2', -1.2, 3.78, -2.9, 0, { soft: 1 }), K('f1_3')); sits(add('sofa', 's3', 3.2, 3.78, -2.9, 0, { soft: 1 }), K('f4_3'));
-  add('table', 't2', -2.4, 0.7, -0.6, 0.3, { ground: 1, soft: 1 }); add('table', 't3', 3.2, 0.7, -1.6, 1.5, { ground: 1, soft: 1 });
+  for (lv = 1; lv < ST; lv++) { var fy = 0.45 + lv * 2.8, Q = 'f' + lv + '_';
+    sits(add('bed', 'b1' + lv, -3.6, fy + 0.4, -2.6, 0, { soft: 1 }), K(Q + '0_3')); if (!shop) sits(add('bed', 'b2' + lv, 3.4, fy + 0.4, 2.3, Math.PI, { soft: 1 }), K(Q + '4_0'));
+    sits(add('table', 't1' + lv, -1.6, fy + 0.4, 2.8, 0, { soft: 1 }), K(Q + '1_0')); sits(add('sofa', 's2' + lv, 3.2, fy + 0.53, -2.9, 0, { soft: 1 }), K(Q + '4_3')); }
+  add('sofa', 's1', -2.6, 0.85, -3.0, 0, { ground: 1, soft: 1 }); add('table', 't2', -2.4, 0.7, -0.6, 0.3, { ground: 1, soft: 1 }); add('table', 't3', 3.2, 0.7, -1.6, 1.5, { ground: 1, soft: 1 });
 
   H.chunks.forEach(function (c) { if (c.ground && c.blocks) H.groundWalls++; });
   H.chunks.forEach(function (c) { c.below.forEach(function (b) { b.above.push(c); }); });
@@ -758,13 +833,12 @@ function makeHouse(ox, oz, yaw, paint, roofPaint) {
 function resetHouse(H) {
   H.chunks.forEach(function (c) {
     c.state = 0; c.hp = 1; c.s = 1; c.wait = 0; c.age = 0; c.restOn = null; c.p.copy(c.home); c.q.copy(c.homeQ); c.iq.copy(c.q).conjugate(); c.v.set(0, 0, 0);
-    c.pool.set(c.i, c.p, c.q, ONE); c.pool.paint(c.i, c.paint[0], c.paint[1], c.paint[2]);
+    c.col = null; getOff(c);
   });
-  H.standing = H.total; H.power = 1; H.flicker = 0; H.hits = 0; H.dirty = false; H.falling = false;
-  moving.length = 0; slabs.length = 0; H.over = []; heap.fill(0);
+  H.standing = H.total; H.power = 1; H.flicker = 0; H.hits = 0; H.dirty = false; H.falling = false; H.lod = 0; H.touched = false; H.over = [];
 }
 // concrete base (never breaks) and doorstep
-var fixed = new THREE.Mesh(new Geo().box(0, 0.12, 0, 10.4, 0.36, 8.4, { c: [0.5, 0.49, 0.47], q: Q_METAL }).box(-1 + 1, 0.1, 4.7, 2, 0.2, 1, { c: [0.55, 0.53, 0.5] }).build(), worldMat(atlas));
+var fixed = new THREE.Mesh((function () { var g = new Geo(); PLAN.forEach(function (h) { g.at(h[0], 0, h[1], 0, h[2] ? Math.PI : 0, 0).box(0, 0.12, 0, 10.4, 0.36, 8.4, { c: [0.5, 0.49, 0.47], q: Q_METAL, skip: [5] }).box(0, 0.1, 4.7, 2, 0.2, 1, { c: [0.55, 0.53, 0.5], skip: [5] }); }); return g.build(); })(), worldMat(atlas));
 scene.add(fixed);
 
 // --- things on the ground that just get flattened. They make you feel BIG. ---
@@ -775,7 +849,7 @@ var props = [], PROP = {
     g.box(0, 0.62, 0, 1.75, 0.55, 4.2, { c: c, m: [0.24, 0] }).box(0, 1.1, 0.25, 1.5, 0.5, 2.1, { c: [0.10, 0.13, 0.16], glow: -1 }).box(0, 1.38, 0.25, 1.42, 0.07, 1.9, { c: c, m: [0.24, 0] });
     [[-0.8, -1.3], [0.8, -1.3], [-0.8, 1.3], [0.8, 1.3]].forEach(function (p) { g.box(p[0], 0.33, p[1], 0.24, 0.62, 0.62, { c: w }); });
     g.box(-0.6, 0.68, -2.11, 0.34, 0.16, 0.04, { c: [0.8, 0.8, 0.7] }).box(0.6, 0.68, -2.11, 0.34, 0.16, 0.04, { c: [0.8, 0.8, 0.7] });
-    return g.box(-0.62, 0.72, 2.11, 0.3, 0.14, 0.04, { c: [0.6, 0.08, 0.06] }).box(0.62, 0.72, 2.11, 0.3, 0.14, 0.04, { c: [0.6, 0.08, 0.06] }).build(); }(), 2, false) },
+    return g.box(-0.62, 0.72, 2.11, 0.3, 0.14, 0.04, { c: [0.6, 0.08, 0.06] }).box(0.62, 0.72, 2.11, 0.3, 0.14, 0.04, { c: [0.6, 0.08, 0.06] }).build(); }(), 6, false) },
   bin: { r: 0.4, h: [0.3, 0.55, 0.3], pool: new Pool(new Geo().box(0, 0.5, 0, 0.55, 0.9, 0.6, { c: [0.30, 0.37, 0.31] }).box(0, 0.98, 0, 0.62, 0.1, 0.68, { c: [0.60, 0.29, 0.22] }).build(), 3, false) },
   lamp: { r: 0.5, h: [0.2, 2.5, 0.2], tip: true, pool: new Pool(new Geo().box(0, 0.25, 0, 0.6, 0.5, 0.6, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] }).box(0, 2.3, 0, 0.2, 4, 0.2, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] }).box(0, 4.35, 0, 0.62, 0.12, 0.62, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] })
     .box(0, 4.75, 0, 0.5, 0.7, 0.5, { c: [1, 0.86, 0.6], glow: 1 }).box(0, 5.18, 0, 0.74, 0.18, 0.74, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] }).box(0, 5.35, 0, 0.36, 0.2, 0.36, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] }).build(), 10, false) },
@@ -787,15 +861,16 @@ function addProp(kind, x, z, yaw) {
   var P = PROP[kind], p = { kind: kind, P: P, i: P.pool.used++, x: x, z: z, yaw: yaw || 0, down: 0, t: 0, dir: V(1, 0, 0), halo: -1 };
   props.push(p); return p;
 }
-var TREES = [[-12, 3, 0], [13, 0, 1], [-10.5, -10, 2], [11, -12, 0], [-24, 7, 1], [39, -9, 0], [-22, 27, 2], [20, 28, 0], [3, -15, 0], [-32, -8, 0]], LEAF = [[0.47, 0.57, 0.27], [0.76, 0.43, 0.22], [0.35, 0.49, 0.30]];
+var TREES = [[-12, 3, 0], [13.6, 1, 1], [-10.5, -9, 2], [10, -8, 0], [-34, 5, 1], [40, 4, 0], [-17.5, 28, 2], [29, 29, 0], [-30, -12, 0], [28, -11, 2]], LEAF = [[0.47, 0.57, 0.27], [0.76, 0.43, 0.22], [0.35, 0.49, 0.30]];
 TREES.forEach(function (t, i) { var p = addProp('tree', t[0], t[1], i * 1.7); PROP.tree.pool.paint(p.i, LEAF[t[2]][0], LEAF[t[2]][1], LEAF[t[2]][2]); });
 LAMPS.forEach(function (l, i) { var p = addProp('lamp', l[0], l[1], l[2]); p.halo = T.MAX_DUST + i; });
 (function () { var i;
   for (i = -8; i < 8; i++) { var x = i * 2 + 1; if (x > 6 && x < 10.5 || x === -1) continue; addProp('fence', x, 10.4, 0); }
   for (i = 0; i < 7; i++) { addProp('fence', 22 + i * 2, 6.2, 0); addProp('fence', 22 + i * 2, -6.2, 0); }      // the people pen
   for (i = 0; i < 6; i++) { addProp('fence', 20.8, 5 - i * 2, Math.PI / 2); addProp('fence', 35.2, 5 - i * 2, Math.PI / 2); }
+  for (i = 0; i < 8; i++) { addProp('fence', -14 + i * 2 - (i > 3 ? 0 : 0), -9.8, 0); }
   for (i = 0; i < 10; i++) { addProp('fence', -16, 9.4 - i * 2, Math.PI / 2); addProp('fence', 16, 9.4 - i * 2, Math.PI / 2); }
-  addProp('car', 8.3, 4.6, 0.04); addProp('car', -11, 14.6, Math.PI / 2 + 0.03);
+  addProp('car', 8.3, 4.6, 0.04); addProp('car', -11, 14.6, Math.PI / 2 + 0.03); addProp('car', 24, 19.4, -Math.PI / 2); addProp('car', -30, 19.3, -Math.PI / 2 + 0.04); addProp('car', 14, -30, Math.PI / 2); addProp('car', 45.9, 3, 0);
   addProp('bin', 5.9, 9.4, 0.2); addProp('bin', 5.2, 9.5, -0.1);
 })();
 var tq = new THREE.Quaternion(), tq2 = new THREE.Quaternion(), tv = V(0,0,0), tv2 = V(0,0,0), tv3 = V(0,0,0), tv4 = V(0,0,0);
@@ -838,9 +913,11 @@ var pilePool = new Pool(function () {
   return g.build(); }(), T.MAX_PILES, true), piles = [], pileNext = 0;
 // HEAP: a grid of 1 m squares that remembers how deep the rubble is. Things land ON the rubble, and
 // when a square gets too tall it spills into its lowest neighbour, like tipping out a bucket of gravel.
-var HN = 34, heap = new Float32Array(HN * HN);
+var HN = 124, heap = new Float32Array(HN * HN);
 function cell(x, z) { return clamp(Math.floor(z + HN / 2), 1, HN - 2) * HN + clamp(Math.floor(x + HN / 2), 1, HN - 2); }
-function slabBase(x, z) { return Math.abs(x) < 5.2 && Math.abs(z) < 4.2 ? 0.3 : 0; }
+var lotMap = new Int8Array(HN * HN);      // which building is on this square metre (0 = none)
+function houseAt(x, z) { return houses[lotMap[cell(x, z)] - 1] || null; }
+function slabBase(x, z) { var H = houseAt(x, z); return H && Math.abs(x - H.x) < 5.2 && Math.abs(z - H.z) < 4.2 ? 0.3 : 0; }
 function groundAt(x, z) { return slabBase(x, z) + heap[cell(x, z)]; }
 function addHeap(x, z, amt) {
   var i = cell(x, z); heap[i] += amt;
@@ -860,7 +937,7 @@ function clearRubble() {
 
 // Knock a chunk loose. Works on standing chunks (state 0) and on ones in a falling section (state 4).
 function breakChunk(c, vel, force) {
-  if (c.state !== 0 && c.state !== 4) return;
+  if (c.state !== 0 && c.state !== 4) return; if (!c.house.touched) wake(c.house);
   if (c.state === 0) { c.house.standing--; c.house.dirty = true; }
   if (c.brick && Math.random() < (force > 3 ? 0.55 : 0.2)) { shatter(c, vel, force); return; }      // brickwork often just bursts
   c.state = 1; c.still = 0; c.restOn = null; c.age = 0;
@@ -876,7 +953,7 @@ function bits(c, vel, n, speed) {        // bricks fly off from random spots acr
 }
 function shatter(c, vel, force) { bits(c, vel, 6, 1.2 + Math.min(force, 9) * 0.2); puff(c.p.x, c.p.y, c.p.z, 3, 2.1, 0.9); finish(c); }
 function finish(c) {                      // chunk is done: hide it, add it to the rubble
-  c.state = 3; c.pool.mat(c.i, HIDE); addPile(c.p.x, c.p.z, c.paint);
+  c.state = 3; getOff(c); addPile(c.p.x, c.p.z, c.paint);
 }
 
 // WHAT'S HOLDING WHAT UP?
@@ -930,18 +1007,18 @@ function updateSlabs(dt) {
       S.hinge -= dt; var rh = Math.sqrt(S.r.x * S.r.x + S.r.z * S.r.z); S.spin += 9.8 * rh / (S.r.lengthSq() + 2.5) * dt; spinQ.setFromAxisAngle(S.axis, S.spin * dt); S.r.applyQuaternion(spinQ); S.q.premultiply(spinQ); S.com.copy(S.pivot).add(S.r);
       if (S.hinge <= 0 || S.r.y < -rh * 0.7) { S.hinge = 0; S.w.copy(S.axis).multiplyScalar(S.spin * 0.8); S.v.copy(S.w).cross(S.r); }
     } else { S.v.y -= 9.8 * dt; S.com.addScaledVector(S.v, dt); spin(S.q, S.w, dt); }
-    S.tick++; var hits = 0, C = house.chunks, size = S.list.length;
+    S.tick++; var hits = 0, own = S.list[0].house, C = own.chunks, size = S.list.length;
     for (i = 0; i < S.list.length; i++) { c = S.list[i]; if (c.state !== 4) continue;
       tv.copy(c.off).applyQuaternion(S.q); c.p.copy(S.com).add(tv); c.q.copy(S.q).multiply(c.q0); c.iq.copy(c.q).conjugate();
       if (S.hinge > 0) bv2.copy(S.axis).multiplyScalar(S.spin).cross(tv4.copy(c.p).sub(S.pivot)); else bv2.copy(S.w).cross(tv).add(S.v);      // speed of THIS bit
       var sp = bv2.length(), low = c.h[1] < 0.3 ? 0.35 : c.h[1] * 0.75, crunch = c.p.y - low < groundAt(c.p.x, c.p.z);
-      if (!crunch && (S.tick + i) % 2 === 0 && c.p.y < 7) for (j = 0; j < C.length; j++) { n = C[j]; if (n.state !== 0) continue; var dy = c.p.y - n.p.y; if (dy < 0 || dy > 1.0 || Math.abs(n.p.x - c.p.x) > 1.0 || Math.abs(n.p.z - c.p.z) > 1.0) continue;
+      if (!crunch && (S.tick + i) % 2 === 0 && c.p.y < 10) for (C = (houseAt(c.p.x, c.p.z) || own).chunks, j = 0; j < C.length; j++) { n = C[j]; if (n.state !== 0) continue; var dy = c.p.y - n.p.y; if (dy < 0 || dy > 1.0 || Math.abs(n.p.x - c.p.x) > 1.0 || Math.abs(n.p.z - c.p.z) > 1.0) continue;
         hurt(n, 0.12 + sp * 0.17, bv2, sp); if (sp > 2.5) crunch = true; if (!S.hinge) S.v.multiplyScalar(0.93); break; }
       if (crunch) { hits++; tv2.copy(bv2).multiplyScalar(0.35); tv2.y = Math.abs(tv2.y) * 0.25; tv2.x += (c.p.x - S.com.x) * 0.35; tv2.z += (c.p.z - S.com.z) * 0.35;      // squashed bits squirt outwards
         if (c.brick && sp > 2.5 && Math.random() < 0.6) shatter(c, tv2, sp); else breakChunk(c, tv2, 1);
         if (!S.hinge) { S.v.y *= 0.965; S.w.x += (c.p.z - S.com.z) * 0.012 * -sp; S.w.z += (c.p.x - S.com.x) * 0.012 * sp; if (S.w.length() > 1.4) S.w.setLength(1.4); }
         continue; }
-      c.pool.set(c.i, c.p, c.q, ONE); }
+      drawChunk(c, tmpM.compose(c.p, c.q, ONE)); }
     if (hits) { S.list = S.list.filter(function (c) { return c.state === 4; }); if (hits > 2) kick(Math.min(1, hits * 0.12)); }
     if (S.list.length < 4) { S.list.forEach(function (c) { if (c.state === 4) breakChunk(c, S.v, 1); }); slabs.splice(k, 1); }
   }
@@ -950,17 +1027,18 @@ var bv2 = V(0, 0, 0);
 // SHOCKWAVE: a hit also cracks whatever is near it, less the further out you go
 var shockList = [];
 function shock(at, power, vel, sp) {
-  var R = 1.9 + Math.min(sp, 14) * 0.12, C = house.chunks, i; shockList.length = 0;
-  for (i = 0; i < C.length; i++) if (C[i].state === 0) { var d = C[i].p.distanceTo(at); if (d < R) shockList.push(C[i], 1 - d / R); }
+  var R = 1.9 + Math.min(sp, 14) * 0.12, C, i, h; shockList.length = 0;
+  for (h = 0; h < houses.length; h++) if (nearHouse(houses[h], at, 5)) for (C = houses[h].chunks, i = 0; i < C.length; i++) if (C[i].state === 0) { var d = C[i].p.distanceTo(at); if (d < R) shockList.push(C[i], 1 - d / R); }
   tv2.copy(vel).multiplyScalar(0.5); bv2.copy(tv2); for (i = 0; i < shockList.length; i += 2) hurt(shockList[i], shockList[i + 1] * power, bv2, sp * 0.6);
 }
+function nearHouse(H, p, r) { return Math.abs(p.x - H.x) < 5 + r && Math.abs(p.z - H.z) < 4 + r; }
 function hurt(c, amount, vel, force) {
-  if (c.state !== 0) return false; var before = c.hp; c.hp -= amount;
+  if (c.state !== 0) return false; if (!c.house.touched) wake(c.house); var before = c.hp; c.hp -= amount;
   if (c.house.power && c.house.hits++ > 6) { c.house.power = 0; c.house.flicker = 1.3; }
   if (c.hp <= 0) { breakChunk(c, vel, force); return true; }
   if (before > 0.55 && c.hp <= 0.55) {     // cracked: gets shoved a bit crooked first
     tv4.set(rnd(-0.1, 0.1), rnd(-0.06, 0.02), rnd(-0.1, 0.1)); tv3.copy(c.p).add(tv4);
-    tq.set(rnd(-0.03, 0.03), rnd(-0.03, 0.03), rnd(-0.03, 0.03), 1).normalize().multiply(c.q); c.pool.set(c.i, tv3, tq, ONE); if (c.type !== 'winlit') c.pool.paint(c.i, c.paint[0] * 0.80, c.paint[1] * 0.78, c.paint[2] * 0.76);      // cracked bits go darker, so you can see what's about to fail
+    tq.set(rnd(-0.03, 0.03), rnd(-0.03, 0.03), rnd(-0.03, 0.03), 1).normalize().multiply(c.q); drawChunk(c, tmpM.compose(tv3, tq, ONE)); if (c.type !== 'winlit') { c.col = [c.paint[0] * 0.80, c.paint[1] * 0.78, c.paint[2] * 0.76]; tintChunk(c); }      // cracked bits go darker, so you can see what's about to fail
     puff(c.p.x, c.p.y, c.p.z, 1, 1, 0.4);
   }
   return false;
@@ -981,24 +1059,26 @@ function smear(m, v) {
   for (var i = 0; i < 12; i += 4) { var d = (e[i] * x + e[i + 1] * y + e[i + 2] * z) * k; e[i] += x * d; e[i + 1] += y * d; e[i + 2] += z * d; } return m;
 }
 function updateBreaking(dt) {
-  var i, c, H = house;
+  var i, c, H, hi;
   updateSlabs(dt);
+  for (hi = 0; hi < houses.length; hi++) { H = houses[hi]; if (!H.touched) continue;
   if (H.dirty) checkSupport(H);
   for (i = 0; i < H.over.length; i++) { c = H.over[i]; if (c.state !== 0) continue;                                // overloaded: groans, cracks, then goes
     if (Math.random() < dt * 1.5) puff(c.p.x, c.p.y, c.p.z, 1, 0.9, 0.5, 0.2); hurt(c, dt * 0.7 * Math.min(c.load / c.cap, 3), ZERO, 0.8); }
   if (H.flicker > 0) { H.flicker -= dt; var on = H.flicker > 0 && Math.sin(H.flicker * 47) + Math.sin(H.flicker * 23) > 0 ? 1 : -1;
-    for (i = 0; i < H.chunks.length; i++) { c = H.chunks[i]; if (c.type === 'winlit') c.pool.paint(c.i, on * c.paint[0], c.paint[1], c.paint[2]); } }
+    for (i = 0; i < H.chunks.length; i++) { c = H.chunks[i]; if (c.type === 'winlit') { c.col = [on * c.paint[0], c.paint[1], c.paint[2]]; tintChunk(c); } } }
+  }
 
   for (i = moving.length - 1; i >= 0; i--) {
     c = moving[i]; var oldY = c.p.y, thin = 0.16;
     if (c.state === 1) {
       c.v.y -= 9.8 * dt; c.p.addScaledVector(c.v, dt); spin(c.q, c.w, dt);
       c.age += dt; var floorY = groundAt(c.p.x, c.p.z), on2 = null;                                  // lands on the rubble, not through it
-      if (c.age > 0.2 && (i + Math.round(state.time * 60)) % 3 === 0 && c.v.lengthSq() > 16 && c.p.y < 8) for (var m = 0; m < H.chunks.length; m++) {      // flying debris smashes what it hits
-        var M = H.chunks[m]; if (M.state !== 0 || M.type === 'floor' || M.p.distanceToSquared(c.p) > 1.3) continue; var hs = c.v.length(); bv2.copy(c.v); hurt(M, hs * 0.07, bv2, hs * 0.4); c.v.multiplyScalar(0.45); break; }
-      if (c.v.y < 0 && oldY > 3.1 && c.p.y < 3.6) for (var f = 0; f < H.chunks.length; f++) {    // landing on the upstairs floor?
-        var F = H.chunks[f]; if (F.type !== 'floor' || F.state !== 0) continue;
-        if (Math.abs(F.p.x - c.p.x) < 1 && Math.abs(F.p.z - c.p.z) < 1) { if (oldY >= F.p.y) { if (!hurt(F, 0.04 * -c.v.y, c.v, 0.6)) { floorY = F.p.y + 0.11; on2 = F; } } break; } }
+      H = houseAt(c.p.x, c.p.z); if (H && c.age > 0.2 && (i + Math.round(state.time * 60)) % 3 === 0 && c.v.lengthSq() > 16 && c.p.y < 11) for (var m = 0; m < H.chunks.length; m++) {      // flying debris smashes what it hits
+        var M = H.chunks[m]; if (M.state !== 0 || M.type === 'floor' || M.type === 'flat' || M.p.distanceToSquared(c.p) > 1.3) continue; var hs = c.v.length(); bv2.copy(c.v); hurt(M, hs * 0.07, bv2, hs * 0.4); c.v.multiplyScalar(0.45); break; }
+      if (H && c.v.y < 0 && oldY > 3 && H.standing) for (var f = 0; f < H.chunks.length; f++) {                      // landing on an upstairs floor?
+        var F = H.chunks[f]; if (F.state !== 0 || (F.type !== 'floor' && F.type !== 'flat') || oldY < F.p.y || c.p.y > F.p.y + 0.4 || Math.abs(F.p.x - c.p.x) > 1 || Math.abs(F.p.z - c.p.z) > 1) continue;
+        if (!hurt(F, 0.04 * -c.v.y, c.v, 0.6)) { floorY = F.p.y + 0.11; on2 = F; } break; }
       if (c.p.y < floorY + thin && c.v.y < 0) {
         c.p.y = floorY + thin; if (c.brick && c.v.y < -5 && !on2 && Math.random() < 0.7) { moving.splice(i, 1); tv2.set(c.v.x * 0.5, 1.2, c.v.z * 0.5); shatter(c, tv2, 4); continue; }      // bricks burst when they land hard
         if (c.v.y < -4) puff(c.p.x, floorY + 0.3, c.p.z, 1, 2, 0.6);
@@ -1012,22 +1092,26 @@ function updateBreaking(dt) {
         flatQ.setFromUnitVectors(tv, UP).multiply(c.q); c.q.slerp(flatQ, 1 - Math.exp(-dt * 11));
       }
       if (c.still > 3) { c.s -= dt * 1.2; if (c.s < 0.15) { moving.splice(i, 1);
-          if (c.restOn) { c.state = 3; c.pool.mat(c.i, HIDE); } else finish(c); continue; } }
+          if (c.restOn) { c.state = 3; getOff(c); } else finish(c); continue; } }
     }
-    c.pool.mat(c.i, smear(tmpM.compose(c.p, c.q, scl.set(c.s, c.s, c.s)), c.state === 1 ? c.v : ZERO));
+    drawChunk(c, smear(tmpM.compose(c.p, c.q, scl.set(c.s, c.s, c.s)), c.state === 1 ? c.v : ZERO));
   }
   for (i = 0; i < T.MAX_CHIPS; i++) { c = chips[i]; if (!c.on) continue; c.t -= dt;
     if (c.t <= 0) { c.on = false; chipPool.mat(i, HIDE); continue; }
     if (!c.flat) { c.v.y -= 9.8 * dt; c.p.addScaledVector(c.v, dt); spin(c.q, c.w, dt); var gy = groundAt(c.p.x, c.p.z) + 0.1;
       if (c.p.y < gy) { c.p.y = gy; if (c.v.y < -2.2) { c.v.y *= -0.32; c.v.x *= 0.6; c.v.z *= 0.6; c.w.multiplyScalar(0.6); } else { c.v.set(0, 0, 0); c.flat = true; if (c.red && Math.random() < 0.3) splat(c.p.x, c.p.z, rnd(0.12, 0.3)); } } }      // bounce, then stop
     var s = c.s * Math.min(1, c.t * 2); chipPool.mat(i, smear(tmpM.compose(c.p, c.q, scl.set(s, s, s)), c.v)); }
+  pilePool.mesh.count = piles.length; pilePool.mesh.visible = piles.length > 0;
   for (i = 0; i < piles.length; i++) { var p = piles[i], hh = heap[cell(p.x, p.z)]; if (p.goal - p.s < 0.01 && Math.abs(hh - p.h) < 0.01) continue; p.s += (p.goal - p.s) * Math.min(1, dt * 4); p.h += (hh - p.h) * Math.min(1, dt * 4);
     tq.setFromAxisAngle(UP, p.yaw); pilePool.set(i, tv.set(p.x, slabBase(p.x, p.z) + p.h * 0.3, p.z), tq, scl.set(p.s, p.s * 0.8 + p.h * 0.95, p.s)); }
   for (i = 0; i < props.length; i++) { p = props[i]; if (p.down && p.t < 1) { p.t += dt; drawProp(p); } }
 }
 var people = [], grip = { on: false, who: null }, stomp = { t: -1, x: 0.8, z: 6.4 };
-var house = makeHouse(0, 0, 0, [0.95, 0.87, 0.72], [0.64, 0.42, 0.34]);
-function rebuild() { clearRubble(); resetHouse(house); resetProps(); resetPeople(); }
+var houses = []; PLAN.forEach(function (h, n) { var H = makeHouse(h[0], h[1], h[2] ? Math.PI : 0, h[5], h[6], h[3], h[4] === 'shop', n); houses.push(H);
+  for (var z = Math.floor(h[1] - 5.4); z <= h[1] + 5.4; z++) for (var x = Math.floor(h[0] - 6.4); x <= h[0] + 6.4; x++) lotMap[cell(x + 0.5, z + 0.5)] = n + 1; });
+var house = houses[0]; buildFar();
+function townLeft() { var a = 0, b = 0; houses.forEach(function (H) { a += H.standing; b += H.total; }); return a / b; }
+function rebuild() { clearRubble(); moving.length = 0; slabs.length = 0; heap.fill(0); houses.forEach(resetHouse); farDirty = true; lodT = 0; resetProps(); resetPeople(); }
 
 // =====================================================================
 // 9. THE ARM AND LEGS
@@ -1087,6 +1171,8 @@ function updateArm(dt) {
   var wantExt = 0, chase = false; if (grip.on && !grip.who) { wantExt = 2; reachPoint(ty, tp, arm.ray); var bestG = 5.5, who = null;
     people.forEach(function (q) { if (q.mode === 'gone' || q.mode === 'flat') return; tv.copy(q.P[2]).sub(arm.ray); tv.y *= 0.4; var g = tv.length(); if (g < bestG) { bestG = g; who = q; } });
     if (who) { tv.copy(who.P[2]); tv.y += 1.2; tv.sub(rig.position); var gl = tv.length(); if (gl < T.REACH + 7) { tv.applyAxisAngle(UP, -rig.rotation.y); ty = clamp(Math.atan2(tv.x, -tv.z), -1.25, 1.75); tp = clamp(Math.asin(clamp(tv.y / gl, -1, 1)), -1.35, 0.95); wantExt = clamp(gl - T.REACH, 0, 6); chase = true; } } }
+  // Pointing at the ground? Stretch until the fist actually gets there, so low walls and little people are easy to hit
+  else if (!grip.who && tp < -0.3) { var gd = (T.EYE - T.FIST_R) / Math.sin(-tp); if (gd > T.REACH) wantExt = 5 * clamp(gd - T.REACH, 0, 5) / 5 * clamp(1 - (gd - 18) / 9, 0, 1); }
   arm.ext += (wantExt - arm.ext) * Math.min(1, dt * (wantExt > arm.ext ? 5 : 3)); var L2 = L2A + arm.ext;
   var ey = ty - arm.yaw, ep = tp - arm.pitch, w = S.speed * (chase ? 1.5 : 1);
   // A spring pulls the arm to your aim, but its push and top speed are capped. The caps
@@ -1119,11 +1205,10 @@ function updateArm(dt) {
   // --- hitting stuff ---
   ballP[0].copy(arm.tip); ballP[1].lerpVectors(arm.elbow, arm.tip, 0.62); ballP[2].lerpVectors(arm.elbow, arm.tip, 0.3);
   poseHand(dt, arm.vel.length(), arm.contacts > 0);
-  arm.contacts = 0; var b, i, c, C = house.chunks, broke = 0, tear = false;
+  arm.contacts = 0; var b, i, c, C, hn, broke = 0, tear = false;
   for (b = 0; b < 3; b++) {
     bv.copy(arm.vel).multiplyScalar(b === 0 ? 1 : b === 1 ? 0.65 : 0.4); var sp = bv.length();
-    tv2.set(ballP[b].x - house.x, 0, ballP[b].z - house.z);
-    if (tv2.length() < house.r + 2 && ballP[b].y < 10) for (i = 0; i < C.length; i++) { c = C[i];
+    if (ballP[b].y < 13) for (hn = 0; hn < houses.length; hn++) if (nearHouse(houses[hn], ballP[b], 3.5)) for (C = houses[hn].chunks, i = 0; i < C.length; i++) { c = C[i];
       if ((c.state !== 0 && c.state !== 4) || !ballHits(c, ballP[b], ballR[b])) continue;
       if (c.state === 4) { if (sp > 1.5) { breakChunk(c, bv, sp); broke++; } continue; }      // you can swat a wall while it's falling
       if (sp < 0.4 && err < 0.12) continue;                    // just resting there
@@ -1153,9 +1238,9 @@ function updateWalk(dt) {
   var sp = walkState.speed, s = Math.sin(rig.rotation.y), c = Math.cos(rig.rotation.y), ox = rig.position.x, oz = rig.position.z;
   if (Math.abs(sp) > 0.01) {
     var x = ox - s * sp * dt, z = oz - c * sp * dt, i, ch;
-    x = clamp(x, -T.EDGE, T.EDGE); z = clamp(z, -T.EDGE, T.EDGE);
-    if (Math.abs(x - house.x) < 9 && Math.abs(z - house.z) < 9) for (i = 0; i < house.chunks.length; i++) { ch = house.chunks[i];      // walls you haven't smashed block your legs
-      if (ch.state !== 0 || !ch.blocks || ch.type === 'floor') continue;
+    x = clamp(x, -T.EDGE, T.EDGE); z = clamp(z, -38, 46);
+    for (var hw = 0; hw < houses.length; hw++) if (nearHouse(houses[hw], tv4.set(x, 0, z), 3)) for (i = 0; i < houses[hw].chunks.length; i++) { ch = houses[hw].chunks[i];      // walls you haven't smashed block your legs
+      if (ch.state !== 0 || !ch.blocks || ch.type === 'floor' || ch.type === 'flat') continue;
       tv.set(x, ch.p.y, z).sub(ch.p).applyQuaternion(ch.iq); var h = ch.h; if (ch.type === 'roof') continue;
       var cx = clamp(tv.x, -h[0], h[0]), cz = clamp(tv.z, -h[2], h[2]), dx = tv.x - cx, dz = tv.z - cz, d2 = dx * dx + dz * dz;
       if (d2 < T.BODY_R * T.BODY_R && d2 > 1e-6) { var d = Math.sqrt(d2), k = (T.BODY_R - d) / d; tv2.set(dx * k, 0, dz * k).applyQuaternion(ch.q); x += tv2.x; z += tv2.z;
@@ -1283,7 +1368,7 @@ function stompLand() {
   var f = legs[0].foot.position; tv3.set(0, 0, -0.9).applyAxisAngle(UP, rig.rotation.y); var x = f.x + tv3.x, z = f.z + tv3.z;
   squishAt(x, z, 2.3); footprint(x, z); puff(x, 0.4, z, 10, 2.6, 2, 1.2); kick(1); lampOn[5] = 0.4;
   for (var i = 0; i < props.length; i++) { var o = props[i], dx = o.x - x, dz = o.z - z, r = 2.1 + o.P.r; if (!o.down && dx * dx + dz * dz < r * r) flatten(o, dx, dz); }
-  var C = house.chunks; hv.set(0, -3, 0); for (i = 0; i < C.length; i++) { var c = C[i]; if (c.state === 0 && c.p.y < 3.5) { var d = Math.sqrt((c.p.x - x) * (c.p.x - x) + (c.p.z - z) * (c.p.z - z)); if (d < 4) hurt(c, (1 - d / 4) * 1.7, hv, 5); } }
+  var C, hs; hv.set(0, -3, 0); for (hs = 0; hs < houses.length; hs++) if (nearHouse(houses[hs], tv3.set(x, 0, z), 5)) for (C = houses[hs].chunks, i = 0; i < C.length; i++) { var c = C[i]; if (c.state === 0 && c.p.y < 3.5) { var d = Math.sqrt((c.p.x - x) * (c.p.x - x) + (c.p.z - z) * (c.p.z - z)); if (d < 4) hurt(c, (1 - d / 4) * 1.7, hv, 5); } }
 }
 
 function updatePeople(dt) {
@@ -1321,7 +1406,7 @@ function updatePeople(dt) {
       if (hit > 17) { squish(p); continue; }                                                                                         // thrown WAY too hard
       if (hit > 7 && p.t > 0.1) { drops(P[HP], Math.round(hit), hit * 0.22); splat(P[HP].x, P[HP].z, 0.25 + hit * 0.045); p.limp = 1; }
       var pv = P[HP].distanceTo(O[HP]) / dt;
-      if (pv > 5 && Math.abs(P[HP].x) < 7 && Math.abs(P[HP].z) < 6 && P[HP].y < 9) for (j = 0; j < house.chunks.length; j++) { var c = house.chunks[j]; if (c.state !== 0 || !ballHits(c, P[HP], 0.6)) continue;      // human cannonball
+      var hc = houseAt(P[HP].x, P[HP].z); if (pv > 5 && hc && P[HP].y < 12) for (j = 0; j < hc.chunks.length; j++) { var c = hc.chunks[j]; if (c.state !== 0 || !ballHits(c, P[HP], 0.6)) continue;      // human cannonball
         hv.copy(P[HP]).sub(O[HP]).divideScalar(dt); hurt(c, pv * 0.07, hv, pv); drops(P[HP], 10, 3); for (k = 0; k < 8; k++) O[k].copy(P[k]).addScaledVector(hv, dt * 0.25); p.limp = 1; break; }
       for (j = 0; j < 8; j += 1) if (Math.abs(P[j].x) > 70 || Math.abs(P[j].z) > 70) { p.mode = 'gone'; p.t = 0; }
       p.rest = slow / dt / dt < 1.6 ? p.rest + dt : 0;
@@ -1338,10 +1423,11 @@ function updatePeople(dt) {
     var gx = p.tx - p.x, gz = p.tz - p.z, gd = Math.sqrt(gx * gx + gz * gz), want = gd < 0.25 || (!scared && p.t < 0) ? 0 : (scared ? 3.6 : 1.5) * (1 - p.limp * 0.55); p.speed += (want - p.speed) * Math.min(1, dt * 5);
     if (gd > 0.05 && want) { var ta = Math.atan2(gx, gz) - p.yaw; ta = Math.atan2(Math.sin(ta), Math.cos(ta)); p.yaw += ta * Math.min(1, dt * 8); }
     p.x += Math.sin(p.yaw) * p.speed * dt; p.z += Math.cos(p.yaw) * p.speed * dt; if (inPen) { if (p.x < PEN.x0 || p.x > PEN.x1 || p.z < PEN.z0 || p.z > PEN.z1) p.speed *= Math.exp(-dt * 6); p.x = clamp(p.x, PEN.x0, PEN.x1); p.z = clamp(p.z, PEN.z0, PEN.z1); }
-    if (Math.abs(p.x) < 6 && Math.abs(p.z) < 5) { if (Math.abs(p.x) / 6 > Math.abs(p.z) / 5) p.x = 6 * Math.sign(p.x); else p.z = 5 * Math.sign(p.z); }
+    var hp = houseAt(p.x, p.z); if (hp && Math.abs(p.x - hp.x) < 6 && Math.abs(p.z - hp.z) < 5) { var ax = p.x - hp.x, az = p.z - hp.z; if (Math.abs(ax) / 6 > Math.abs(az) / 5) p.x = hp.x + 6 * Math.sign(ax); else p.z = hp.z + 5 * Math.sign(az); }
     if (scared && Math.random() < dt * 0.09) { ragdoll(p, Math.sin(p.yaw) * p.speed * 1.3, 1.2, Math.cos(p.yaw) * p.speed * 1.3, 0.6); continue; }      // horror movie rule: somebody always trips
     p.ph += p.speed * dt * 3.1; pose(p, P, scared ? 1 : 0); drawPerson(p);
   }
+  splatPool.mesh.count = splats.length; splatPool.mesh.visible = splats.length > 0;
   for (i = 0; i < splats.length; i++) { var t = splats[i]; if (!t || t.goal - t.s < 0.01) continue; t.s += (t.goal - t.s) * Math.min(1, dt * 9); tq.setFromAxisAngle(UP, t.yaw); splatPool.set(i, tv.set(t.x, groundAt(t.x, t.z) + t.y, t.z), tq, scl.set(t.s * t.st, 1, t.s)); }
   if (hand.red !== hand.shown) { hand.shown = hand.red; for (i = 0; i < 14; i++) { var tip = i < 12 ? i % 3 === 2 : i === 13, h = settings.blood ? (hand.red || 0) * (tip ? 1 : 0.5) : 0, c0 = tip ? [0.80, 0.76, 0.66] : i % 3 === 1 ? INK : GUN; fingerPool.paint(i, c0[0] + (0.6 - c0[0]) * h, c0[1] + (0.06 - c0[1]) * h, c0[2] + (0.05 - c0[2]) * h); } }
 }
@@ -1410,27 +1496,27 @@ var uAlarm = { value: 0 };
   var g = new Geo(), A = [0.31, 0.35, 0.30], B = [0.20, 0.225, 0.195], Y = [0.40, 0.31, 0.23], s;
   function b(x, y, w, o, h) { g.beam(x, y, w, h || w, { c: o || B, seg: [1, 1, 8], q: Q_METAL, m: [0.46, 0] }); }
   // Windscreen: wider at the top than the bottom, thick black frame
-  b([-1.06, 0.53, -0.84], [1.06, 0.53, -0.84], 0.13); b([-0.68, -0.69, -1.03], [0.68, -0.69, -1.03], 0.06);
-  b([-0.68, -1.08, -0.98], [0.68, -1.08, -0.98], 0.08);
+  b([-1.06, 0.53, -0.84], [1.06, 0.53, -0.84], 0.13); b([-0.68, -0.86, -1.03], [0.68, -0.86, -1.03], 0.06);
+  b([-0.68, -1.25, -0.98], [0.68, -1.25, -0.98], 0.08);
   for (s = -1; s <= 1; s += 2) {
-    b([s * 1.04, 0.56, -0.82], [s * 0.66, -0.72, -1.03], 0.085); b([s * 0.66, -0.69, -1.03], [s * 0.60, -1.08, -0.98], 0.07);
-    b([s * 0.66, -0.70, -1.02], [s * 1.16, -0.62, 0.0], 0.09); b([s * 1.16, -0.62, 0.0], [s * 1.18, -0.62, 0.6], 0.09);
-    b([s * 1.04, 0.53, -0.82], [s * 1.08, 0.55, 0.6], 0.12); b([s * 1.17, -0.6, 0.22], [s * 1.07, 0.55, 0.22], 0.12);
+    b([s * 1.04, 0.56, -0.82], [s * 0.66, -0.89, -1.03], 0.085); b([s * 0.66, -0.86, -1.03], [s * 0.60, -1.25, -0.98], 0.07);
+    b([s * 0.66, -0.87, -1.02], [s * 1.16, -0.79, 0.0], 0.09); b([s * 1.16, -0.79, 0.0], [s * 1.18, -0.79, 0.6], 0.09);
+    b([s * 1.04, 0.53, -0.82], [s * 1.08, 0.55, 0.6], 0.12); b([s * 1.17, -0.77, 0.22], [s * 1.07, 0.55, 0.22], 0.12);
     // side consoles, tilted towards you
-    g.at(s * 0.80, -0.84, -0.66, 0.42, -s * 0.42, 0).box(0, -0.03, 0, 0.40, 0.07, 0.56, { c: A, seg: [4, 1, 5] }).box(0, 0.012, 0, 0.34, 0.02, 0.50, { c: B, seg: [4, 1, 5] }); g.at();
-    g.box(s * 1.10, -1.02, -0.2, 0.06, 0.8, 1.7, { c: B, seg: [1, 4, 8] });
+    g.at(s * 0.80, -1.01, -0.66, 0.42, -s * 0.42, 0).box(0, -0.03, 0, 0.40, 0.07, 0.56, { c: A, seg: [4, 1, 5] }).box(0, 0.012, 0, 0.34, 0.02, 0.50, { c: B, seg: [4, 1, 5] }); g.at();
+    g.box(s * 1.10, -1.19, -0.2, 0.06, 0.8, 1.7, { c: B, seg: [1, 4, 8] });
     // grab handles on the sill
-    if (s > 0) b([s * 0.44, -0.66, -1.0], [s * 0.44, -0.605, -1.0], 0.014, A); if (s > 0) b([s * 0.58, -0.66, -1.0], [s * 0.58, -0.605, -1.0], 0.014, A); if (s > 0) b([s * 0.432, -0.605, -1.0], [s * 0.588, -0.605, -1.0], 0.014, A);
+    if (s > 0) b([s * 0.44, -0.83, -1.0], [s * 0.44, -0.775, -1.0], 0.014, A); if (s > 0) b([s * 0.58, -0.83, -1.0], [s * 0.58, -0.775, -1.0], 0.014, A); if (s > 0) b([s * 0.432, -0.775, -1.0], [s * 0.588, -0.775, -1.0], 0.014, A);
     // big yellow seat arms
-    g.at(s * 0.44, -1.0, -0.30, 0.16, -s * 0.20, 0).box(0, 0, 0, 0.24, 0.20, 0.62, { c: Y, m: LEATHER, q: Q_IRON, seg: [3, 3, 6] }).box(0, 0.115, 0.02, 0.18, 0.04, 0.50, { c: [0.33, 0.25, 0.18], m: LEATHER, q: Q_IRON, seg: [2, 1, 5] }); g.at();
+    g.at(s * 0.46, -1.15, -0.28, 0.16, -s * 0.20, 0).box(0, 0, 0, 0.24, 0.20, 0.62, { c: Y, m: LEATHER, q: Q_IRON, seg: [3, 3, 6] }).box(0, 0.115, 0.02, 0.18, 0.04, 0.50, { c: [0.33, 0.25, 0.18], m: LEATHER, q: Q_IRON, seg: [2, 1, 5] }); g.at();
   }
-  g.box(0, 0.64, 0, 2.3, 0.10, 1.75, { c: B, seg: [8, 1, 8] }).box(0, -0.1, 0.75, 2.4, 1.8, 0.06, { c: B, seg: [6, 6, 1] }).box(0, -1.44, -0.2, 2.3, 0.05, 1.9, { c: B, seg: [6, 1, 6] });
-  g.at(0, -0.94, -0.83, 0.785, 0, 0).box(0, -0.06, 0, 0.74, 0.10, 0.57, { c: B, seg: [6, 1, 5] }); g.at();                                 // dash pod
-  g.box(0, -1.34, -0.86, 0.6, 0.30, 0.3, { c: B, seg: [4, 3, 3] });
-  g.at(-0.55, -0.585, -0.93, -0.50, 0.52, 0).box(0, 0, -0.04, 0.29, 0.225, 0.07, { c: A, seg: [3, 3, 1] }); g.at();                         // green screen body
+  g.box(0, 0.64, 0, 2.3, 0.10, 1.75, { c: B, seg: [8, 1, 8] }).box(0, -0.1, 0.75, 2.4, 1.8, 0.06, { c: B, seg: [6, 6, 1] }).box(0, -1.62, -0.2, 2.3, 0.05, 1.9, { c: B, seg: [6, 1, 6] });
+  g.at(0, -1.11, -0.83, 0.785, 0, 0).box(0, -0.06, 0, 0.74, 0.10, 0.57, { c: B, seg: [6, 1, 5] }); g.at();                                 // dash pod
+  g.box(0, -1.51, -0.86, 0.6, 0.30, 0.3, { c: B, seg: [4, 3, 3] });
+  g.at(-0.55, -0.755, -0.93, -0.60, 0.52, 0).box(0, 0, -0.04, 0.29, 0.225, 0.07, { c: A, seg: [3, 3, 1] }); g.at();                         // green screen body
   g.at(-0.80, -0.395, -0.46, -0.40, 1.06, 0).box(0, 0, -0.03, 0.39, 0.39, 0.04, { c: A, seg: [4, 4, 1] }); g.at();                           // settings panel body
   var geo = g.build(), p = geo.attributes.position, n = geo.attributes.normal, col = geo.attributes.aCol, red = [], i;
-  var lights = [[V(0, -0.68, -0.84), [1.0, 0.84, 0.64], 0.8], [V(-0.62, -0.72, -0.60), [1.0, 0.35, 0.25], 0.16], [V(0.66, -0.72, -0.60), [1.0, 0.35, 0.25], 0.16], [V(0, 0.2, -1.9), [0.42, 0.52, 0.68], 1.9], [V(0, 0.35, 0.3), [0.6, 0.5, 0.4], 0.5]];
+  var lights = [[V(0, -0.85, -0.84), [1.0, 0.84, 0.64], 0.8], [V(-0.62, -0.72, -0.60), [1.0, 0.35, 0.25], 0.16], [V(0.66, -0.72, -0.60), [1.0, 0.35, 0.25], 0.16], [V(0, 0.2, -1.9), [0.42, 0.52, 0.68], 1.9], [V(0, 0.35, 0.3), [0.6, 0.5, 0.4], 0.5]];
   for (i = 0; i < p.count; i++) {
     gv.fromBufferAttribute(p, i); gn.fromBufferAttribute(n, i); var L = [0.13, 0.135, 0.15];
     lights.forEach(function (l) { tv.copy(l[0]).sub(gv); var d = tv.length(), k = l[2] * (Math.max(0, tv.dot(gn) / d) * 0.85 + 0.12) / (0.25 + d * d * 1.6); L[0] += l[1][0] * k * 0.42; L[1] += l[1][1] * k * 0.42; L[2] += l[1][2] * k * 0.42; });
@@ -1462,7 +1548,7 @@ function basic(o) { o.fog = false; o.toneMapped = false; var m = new THREE.MeshB
 
 // --- dashboard: painted dials, real moving needles ---
 var DW = 0.68, DH = 0.51, DPX = 792, DPY = 594, DIALS = [['SPEED', 'km/h'], ['HYDRAULIC', ''], ['ARM LOAD', 'tonnes'], ['CORE TEMP', '']], LAMPN = ['L-ARM', 'STRAIN', 'HEAT', 'NEAR', 'HYD', 'STEP'];
-var dash = new THREE.Group(); dash.position.set(0, -0.94, -0.83); dash.rotation.x = -0.785; dash.translateZ(0.004); cockpit.add(dash);
+var dash = new THREE.Group(); dash.position.set(0, -1.11, -0.83); dash.rotation.x = -0.785; dash.translateZ(0.004); cockpit.add(dash);
 var dialX = [205, 150, 587, 642], dialY = [290, 497, 290, 497], dialR = [118, 74, 118, 74];
 var dashTex = canvasTex(DPX, DPY, function (g, w, h) {
   g.fillStyle = '#3d463e'; g.fillRect(0, 0, w, h); var a, k; g.strokeStyle = '#2c332d'; g.lineWidth = 8; g.strokeRect(8, 8, w - 16, h - 16);
@@ -1487,18 +1573,18 @@ var lampOn = [0, 0, 0, 0, 0, 0], lampHue = [[0.93, 0.27, 0.17], [0.95, 0.62, 0.2
 for (var li = 0; li < 6; li++) { lampM.setMatrixAt(li, tmpM.makeTranslation(dashPos(86 + li * 124, 79, 0).x, dashPos(0, 79, 0).y, 0.004)); lampM.setColorAt(li, tmpC.setRGB(0.05, 0.05, 0.05)); }
 
 // chunky glowing buttons on both consoles
-(function () { var m = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.030, 0.034, 0.04, 14), basic({}), 4), P = [[-0.70, -0.755, -0.695, 1], [-0.80, -0.78, -0.575, 0], [0.70, -0.755, -0.695, 1], [0.80, -0.78, -0.575, 0]];
+(function () { var m = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.030, 0.034, 0.04, 14), basic({}), 4), P = [[-0.70, -0.925, -0.695, 1], [-0.80, -0.95, -0.575, 0], [0.70, -0.925, -0.695, 1], [0.80, -0.95, -0.575, 0]];
   P.forEach(function (p, i) { m.setMatrixAt(i, tmpM.makeRotationX(0.42).setPosition(p[0], p[1], p[2])); m.setColorAt(i, p[3] ? tmpC.setRGB(0.76, 0.27, 0.18) : tmpC.setRGB(0.88, 0.81, 0.65)); }); m.frustumCulled = false; cockpit.add(m); })();
 
 // --- green status screen ---
 var crtTex = canvasTex(320, 240, function () {}); crtTex.generateMipmaps = false; crtTex.minFilter = THREE.LinearFilter;
-var crt = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.195), basic({ map: crtTex })); crt.position.set(-0.55, -0.585, -0.93);
-(function () { var e = new THREE.Euler(-0.50, 0.52, 0); crt.quaternion.setFromEuler(e); })(); cockpit.add(crt);
+var crt = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.195), basic({ map: crtTex })); crt.position.set(-0.55, -0.755, -0.93);
+(function () { var e = new THREE.Euler(-0.60, 0.52, 0); crt.quaternion.setFromEuler(e); })(); cockpit.add(crt);
 function drawCRT() {
   var g = crtTex.userData.g, hd = Math.round((((-rig.rotation.y / DEG) % 360) + 360) % 360), names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   g.fillStyle = '#1f2a24'; g.fillRect(0, 0, 320, 240); g.fillStyle = '#dfe6c8'; g.font = 'bold 25px Consolas,monospace'; g.textAlign = 'left';
   g.fillText('HEADING ' + hd + ' ' + names[Math.round(hd / 45) % 8], 14, 36);
-  g.fillText('HOUSE   ' + Math.round(house.standing / house.total * 100) + '%', 14, 70); g.fillStyle = '#93a68c';
+  g.fillText('TOWN    ' + Math.round(townLeft() * 100) + '%', 14, 70); g.fillStyle = '#93a68c';
   g.fillText('L-ARM   no signal', 14, 104); g.fillText('SQUISHED ' + peopleStats.squished, 14, 138);
   if (settings.fps) { g.fillStyle = perf.fps > 0 && perf.fps < 55 ? '#e8a06a' : '#dfe6c8'; g.font = 'bold 40px Consolas,monospace'; g.fillText(perf.fps + ' fps', 14, 188);
     g.fillStyle = '#93a68c'; g.font = 'bold 20px Consolas,monospace'; g.fillText('worst ' + perf.worst + 'ms  code ' + perf.js + 'ms', 14, 220); }
@@ -1506,7 +1592,7 @@ function drawCRT() {
 }
 
 // --- settings panel: point and pull the trigger ---
-var BTN = [ { id: 'minus', x: 24, y: 118, w: 104, h: 84 }, { id: 'plus', x: 384, y: 118, w: 104, h: 84 }, { id: 'vig', x: 24, y: 216, w: 226, h: 62 }, { id: 'fps', x: 262, y: 216, w: 226, h: 62 }, { id: 'time', x: 24, y: 288, w: 226, h: 62 }, { id: 'gfx', x: 262, y: 288, w: 226, h: 62 }, { id: 'look', x: 24, y: 360, w: 226, h: 62 }, { id: 'blur', x: 262, y: 360, w: 226, h: 62 }, { id: 'blood', x: 24, y: 432, w: 226, h: 62 }, { id: 'reset', x: 262, y: 432, w: 226, h: 62 } ];
+var BTN = [ { id: 'minus', x: 24, y: 118, w: 104, h: 84 }, { id: 'plus', x: 384, y: 118, w: 104, h: 84 }, { id: 'vig', x: 24, y: 212, w: 226, h: 50 }, { id: 'fps', x: 262, y: 212, w: 226, h: 50 }, { id: 'time', x: 24, y: 269, w: 226, h: 50 }, { id: 'gfx', x: 262, y: 269, w: 226, h: 50 }, { id: 'look', x: 24, y: 326, w: 226, h: 50 }, { id: 'blur', x: 262, y: 326, w: 226, h: 50 }, { id: 'blood', x: 24, y: 383, w: 226, h: 50 }, { id: 'height', x: 262, y: 383, w: 226, h: 50 }, { id: 'reset', x: 24, y: 440, w: 464, h: 52 } ];
 var panTex = canvasTex(512, 512, function () {}), panHover = '';
 var panel = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.36), basic({ map: panTex })); panel.position.set(-0.80, -0.395, -0.46); panel.quaternion.setFromEuler(new THREE.Euler(-0.40, 1.06, 0)); panel.translateZ(0.002); cockpit.add(panel);
 crt.translateZ(0.002);
@@ -1515,14 +1601,14 @@ function drawPanel() {
   g.fillStyle = '#e3d9bd'; g.font = 'bold 34px Arial'; g.fillText('Arm sensitivity', 256, 64);
   BTN.forEach(function (b) { var hot = panHover === b.id; g.fillStyle = hot ? '#e3d9bd' : '#2b332c'; g.fillRect(b.x, b.y, b.w, b.h); g.strokeStyle = '#e3d9bd'; g.lineWidth = 3; g.strokeRect(b.x, b.y, b.w, b.h);
     g.fillStyle = hot ? '#2b332c' : '#ece4cd'; g.font = 'bold ' + (b.w < 200 ? 60 : 30) + 'px Arial';
-    var t = b.id === 'minus' ? '-' : b.id === 'plus' ? '+' : b.id === 'vig' ? 'Vignette ' + (settings.vignette ? 'on' : 'off') : b.id === 'fps' ? 'FPS ' + (settings.fps ? 'on' : 'off') : b.id === 'gfx' ? 'GFX: ' + (settings.fancy ? 'fancy' : 'fast') : b.id === 'look' ? 'Look: ' + LOOKS[settings.look].name : b.id === 'blur' ? 'Blur ' + (settings.blur ? 'on' : 'off') : b.id === 'time' ? 'Time: ' + (settings.day ? 'day' : 'night') : b.id === 'blood' ? 'Blood ' + (settings.blood ? 'on' : 'off') : 'Reset all';
+    var t = b.id === 'minus' ? '-' : b.id === 'plus' ? '+' : b.id === 'vig' ? 'Vignette ' + (settings.vignette ? 'on' : 'off') : b.id === 'fps' ? 'FPS ' + (settings.fps ? 'on' : 'off') : b.id === 'gfx' ? 'GFX: ' + (settings.fancy ? 'fancy' : 'fast') : b.id === 'look' ? 'Look: ' + LOOKS[settings.look].name : b.id === 'blur' ? 'Blur ' + (settings.blur ? 'on' : 'off') : b.id === 'time' ? 'Time: ' + (settings.day ? 'day' : 'night') : b.id === 'blood' ? 'Blood ' + (settings.blood ? 'on' : 'off') : b.id === 'height' ? 'Height: ' + HEIGHTS[settings.height].n : 'Rebuild town';
     g.fillText(t, b.x + b.w / 2, b.y + b.h / 2 + 2); });
   for (var i = 0; i < 5; i++) { g.fillStyle = i < settings.sens ? '#e3d9bd' : '#4d584e'; g.fillRect(150 + i * 44, 188 - i * 13, 34, 14 + i * 13); }
   g.textBaseline = 'alphabetic'; panTex.needsUpdate = true;
 }
 function doSetting(id) {
   if (id === 'minus') settings.sens = Math.max(1, settings.sens - 1); if (id === 'plus') settings.sens = Math.min(5, settings.sens + 1);
-  if (id === 'vig') settings.vignette = !settings.vignette; if (id === 'fps') settings.fps = !settings.fps; if (id === 'time') { settings.day = !settings.day; setTime(settings.day); } if (id === 'gfx') { settings.fancy = !settings.fancy; setFancy(settings.fancy); } if (id === 'look') { settings.look = (settings.look + 1) % LOOKS.length; setLook(settings.look); } if (id === 'blur') settings.blur = !settings.blur; if (id === 'blood') { settings.blood = !settings.blood; hand.shown = -1; if (!settings.blood) { splats.length = 0; for (var bi = 0; bi < MAX_SPLAT; bi++) splatPool.mat(bi, HIDE); } } if (id === 'reset') rebuild();
+  if (id === 'vig') settings.vignette = !settings.vignette; if (id === 'fps') settings.fps = !settings.fps; if (id === 'time') { settings.day = !settings.day; setTime(settings.day); } if (id === 'gfx') { settings.fancy = !settings.fancy; setFancy(settings.fancy); } if (id === 'look') { settings.look = (settings.look + 1) % LOOKS.length; setLook(settings.look); } if (id === 'blur') settings.blur = !settings.blur; if (id === 'blood') { settings.blood = !settings.blood; hand.shown = -1; if (!settings.blood) { splats.length = 0; for (var bi = 0; bi < MAX_SPLAT; bi++) splatPool.mat(bi, HIDE); } } if (id === 'height') { settings.height = (settings.height + 1) % 3; T.EYE = HEIGHTS[settings.height].y; rig.position.y = T.EYE; arm.fresh = true; } if (id === 'reset') rebuild();
   saveSettings(); drawPanel(); drawCRT();
 }
 
@@ -1531,9 +1617,9 @@ function bitMesh(g) { var m = new THREE.Mesh(g.build(), null), geo = m.geometry,
   for (i = 0; i < c.count; i++) { var k = 0.42 + 0.32 * n.getZ(i) + 0.16 * n.getY(i) - 0.12 * n.getX(i); k = clamp(k, 0.2, 1); c.setXYZ(i, c.getX(i) * k, c.getY(i) * k * 0.92, c.getZ(i) * k * 0.84); }
   geo.setAttribute('color', c); m.material = basic({ vertexColors: true }); cockpit.add(m); return m; }
 var tags = bitMesh(new Geo().box(0, -0.06, 0, 0.004, 0.12, 0.004, { c: [0.8, 0.8, 0.8] }).box(0.006, -0.15, 0, 0.042, 0.066, 0.004, { c: [0.85, 0.87, 0.9] }).box(-0.01, -0.158, 0.006, 0.042, 0.066, 0.004, { c: [0.7, 0.72, 0.75] })); tags.position.set(0.42, 0.48, -0.78);
-var duckY = [1.15, 0.90, 0.36], body = bitMesh(new Geo().box(0, 0.026, 0, 0.062, 0.045, 0.08, { c: duckY, taper: [0.8, 1] }).box(0, 0.045, 0.045, 0.036, 0.03, 0.024, { c: duckY })); body.position.set(0.30, -0.66, -1.03); body.rotation.y = 2.7;
-var head = bitMesh(new Geo().box(0, 0.024, 0, 0.046, 0.044, 0.046, { c: duckY }).box(0, 0.018, -0.032, 0.03, 0.011, 0.024, { c: [1.4, 0.5, 0.1] }).box(0.018, 0.032, -0.0235, 0.009, 0.01, 0.002, { c: [0.02, 0.02, 0.02] }).box(-0.018, 0.032, -0.0235, 0.009, 0.01, 0.002, { c: [0.02, 0.02, 0.02] })); head.position.set(0.30, -0.615, -1.025);
-var stick = bitMesh(new Geo().box(0, 0.08, 0, 0.022, 0.16, 0.022, { c: [0.5, 0.5, 0.5] }).box(0, 0.19, 0, 0.042, 0.1, 0.048, { c: [0.2, 0.2, 0.21] }).box(0, 0.245, -0.005, 0.03, 0.014, 0.03, { c: [1.2, 0.2, 0.1] })); stick.position.set(0.93, -0.86, -0.50);
+var duckY = [1.15, 0.90, 0.36], body = bitMesh(new Geo().box(0, 0.026, 0, 0.062, 0.045, 0.08, { c: duckY, taper: [0.8, 1] }).box(0, 0.045, 0.045, 0.036, 0.03, 0.024, { c: duckY })); body.position.set(0.30, -0.83, -1.03); body.rotation.y = 2.7;
+var head = bitMesh(new Geo().box(0, 0.024, 0, 0.046, 0.044, 0.046, { c: duckY }).box(0, 0.018, -0.032, 0.03, 0.011, 0.024, { c: [1.4, 0.5, 0.1] }).box(0.018, 0.032, -0.0235, 0.009, 0.01, 0.002, { c: [0.02, 0.02, 0.02] }).box(-0.018, 0.032, -0.0235, 0.009, 0.01, 0.002, { c: [0.02, 0.02, 0.02] })); head.position.set(0.30, -0.785, -1.025);
+var stick = bitMesh(new Geo().box(0, 0.08, 0, 0.022, 0.16, 0.022, { c: [0.5, 0.5, 0.5] }).box(0, 0.19, 0, 0.042, 0.1, 0.048, { c: [0.2, 0.2, 0.21] }).box(0, 0.245, -0.005, 0.03, 0.014, 0.03, { c: [1.2, 0.2, 0.1] })); stick.position.set(0.93, -1.03, -0.50);
 var wob = { a: 0, va: 0, b: 0, vb: 0, h: 0, vh: 0 };
 function kick(p) {      // the ONLY thing an impact is allowed to shake. Never the camera.
   wob.va += rnd(-2.6, 2.6) * p; wob.vb += rnd(1, 3) * p; wob.vh += rnd(3, 6) * p; needles.forEach(function (n) { n.vel += rnd(-5, 5) * p; });
@@ -1553,7 +1639,7 @@ var dot = new THREE.Mesh(new THREE.CircleGeometry(0.008, 12), basic({ color: 0xf
 
 var temp = 0.25, alarmT = 0;
 function updateCockpit(dt) {
-  var i, near = false, prox = Math.max(Math.abs(rig.position.x) - 5, 0), pz = Math.max(Math.abs(rig.position.z) - 4, 0); near = prox * prox + pz * pz < 36 && house.standing > 20;
+  var i, near = false, prox = Math.max(Math.abs(rig.position.x) - 5, 0), pz = Math.max(Math.abs(rig.position.z) - 4, 0); near = houses.some(function (H) { return H.standing > 20 && nearHouse(H, rig.position, 5); });
   temp += ((0.22 + arm.work * 0.62 + (Math.abs(walkState.speed) > 1 ? 0.08 : 0)) - temp) * dt * (arm.work > 0.4 ? 0.12 : 0.07);
   needles[0].goal = Math.abs(walkState.speed) / T.WALK * 0.62; needles[1].goal = 0.82 - arm.work * 0.6; needles[2].goal = arm.strain * 0.95; needles[3].goal = temp;
   var blink = Math.sin(state.time * 5) > 0;
@@ -1611,7 +1697,7 @@ function readAim() {
 document.addEventListener('keydown', function (e) {
   var k = e.key.toLowerCase(); if (keys[k]) return; keys[k] = true; if (!state.started || state.vr) return;
   if (k === 'a' || k === 'arrowleft') snapTurn(1); if (k === 'd' || k === 'arrowright') snapTurn(-1);
-  if (k === ' ') { e.preventDefault(); doStomp(); } if (k === 'x') doSetting('blood'); if (k === 'r') doSetting('reset'); if (k === 'v') doSetting('vig'); if (k === 'n') doSetting('time'); if (k === 'g') doSetting('gfx'); if (k === 'c') doSetting('look'); if (k === 'b') doSetting('blur'); if (k === '[') doSetting('minus'); if (k === ']') doSetting('plus');
+  if (k === ' ') { e.preventDefault(); doStomp(); } if (k === 'x') doSetting('blood'); if (k === 'h') doSetting('height'); if (k === 'r') doSetting('reset'); if (k === 'v') doSetting('vig'); if (k === 'n') doSetting('time'); if (k === 'g') doSetting('gfx'); if (k === 'c') doSetting('look'); if (k === 'b') doSetting('blur'); if (k === '[') doSetting('minus'); if (k === ']') doSetting('plus');
   if (k === 'escape' && !document.pointerLockElement) pause();
 });
 document.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
@@ -1671,7 +1757,7 @@ function perfTick(real, js) {
 // =====================================================================
 var lightDir = V(0, -0.2, -1), gaze = V(0, 0, -1), lastT = 0;
 function step(dt) {                     // one slice of game time
-  state.time += dt; updateWalk(dt); updateArm(dt); updateBreaking(dt); updatePeople(dt); updateDust(dt); updateStorm(dt); trail.update(dt); post.dt = dt;
+  state.time += dt; updateWalk(dt); updateArm(dt); updateLod(dt); updateBreaking(dt); updatePeople(dt); updateDust(dt); updateStorm(dt); trail.update(dt); post.dt = dt;
 }
 function frameUpdate(real, frame) {
   if (state.vr) { if (state.needCentre && frame) centreSeat(frame); pollPad();
@@ -1700,7 +1786,7 @@ function loop(now, frame) {
 renderer.setAnimationLoop(loop);
 
 // Debug handle: open the browser console on the laptop and type ONEARM
-window.ONEARM = { T: T, state: state, arm: arm, rig: rig, house: house, moving: moving, slabs: slabs, people: people, grip: grip, stomp: stomp, splats: splats, doStomp: doStomp, trigger: trigger, gripRelease: gripRelease, ragdoll: ragdoll, squish: squish, stats: peopleStats, heap: heap, hurt: hurt, piles: piles, props: props, settings: settings, look: look, inp: inp, keys: keys, perf: perf,
+window.ONEARM = { T: T, state: state, arm: arm, rig: rig, house: house, houses: houses, setLod: setLod, moving: moving, slabs: slabs, people: people, grip: grip, stomp: stomp, splats: splats, doStomp: doStomp, trigger: trigger, gripRelease: gripRelease, ragdoll: ragdoll, squish: squish, stats: peopleStats, heap: heap, hurt: hurt, piles: piles, props: props, settings: settings, look: look, inp: inp, keys: keys, perf: perf,
   walkState: walkState, camera: camera, renderer: renderer, scene: scene, begin: begin, rebuild: rebuild, snapTurn: snapTurn, frame: frameUpdate, loop: loop, draw: draw, trail: trail, post: post, breakChunk: breakChunk, needles: needles, panel: function () { return panHover; }, seat: seat };
 })();
 </script>
