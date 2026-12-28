@@ -1,0 +1,1534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ONE ARM</title>
+<style>
+  html,body{margin:0;height:100%;background:#07090b;overflow:hidden;color:#d9d2c0;font-family:"Arial Narrow","Roboto Condensed",Arial,sans-serif}
+  canvas{display:block;touch-action:none}
+  #overlay{position:fixed;inset:0;top:0;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;
+    padding:0 7vw;background:linear-gradient(90deg,rgba(5,7,9,.93),rgba(5,7,9,.55) 60%,rgba(5,7,9,.15))}
+  h1{margin:0 0 14px;font:900 clamp(52px,11vw,128px)/.84 Impact,"Arial Narrow",sans-serif;letter-spacing:-.01em;color:#e8dfc8}
+  #overlay p{margin:0 0 20px;max-width:30em;line-height:1.45;font-size:17px;color:#b9b2a0}
+  .row{display:flex;flex-wrap:wrap}
+  button{margin:0 12px 12px 0;padding:14px 24px;border:2px solid #d9553a;background:none;color:#f0e6cf;font:700 18px "Arial Narrow",Arial,sans-serif;cursor:pointer}
+  button:hover,button:focus{background:#d9553a;color:#14100a;outline:none}
+  #vrBtn{display:none;background:#d9553a;color:#14100a}
+  #status{font-size:14px;color:#8e8878;min-height:1.3em}
+  #help{display:none;font-size:15px;line-height:1.6;color:#c4bda9;max-width:36em}
+  #fps{position:fixed;left:10px;top:8px;font:13px/1.35 Consolas,monospace;color:#9fc7a0;pointer-events:none;white-space:pre;display:none}
+</style>
+</head>
+<body>
+<div id="fps"></div>
+<div id="overlay">
+  <h1>ONE<br>ARM</h1>
+  <div class="row">
+    <button id="vrBtn">Enter VR</button>
+    <button id="deskBtn">Play on laptop</button>
+    <button id="helpBtn">Controls</button>
+  </div>
+  <div id="status">Loading...</div>
+  <div id="help">
+    <b>Oculus Go:</b> point the controller to aim the arm. Thumb up or down on the pad walks, left or right turns.
+    Swing through the house to break it. Point at the yellow panel on your left and pull the trigger to change settings.<br>
+    <b>Laptop:</b> mouse aims, W/S walk, A/D turn, click the left panel for settings. R rebuilds the house, N day or night, G graphics, C colour look, B motion blur, V vignette, [ and ] arm sensitivity, Esc pauses.
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.125.2/build/three.min.js"></script>
+<script>
+/* =====================================================================================
+   ONE ARM  -  STAGE 1: cockpit, walking, the arm, one breakable house
+
+   Rules this file follows so the Oculus Go can run it:
+   - Old-browser JavaScript only: no "?.", no "??", no modules.
+   - Few DRAW CALLS. Each one is a separate "hey GPU, draw this" message, and VR sends
+     every message twice (once per eye). So all wall chunks are ONE InstancedMesh.
+   - One cheap hand-written shader lights the whole world, searchlight included.
+   - The camera is never shaken. Impacts only wobble the needles, tags and duck.
+   ===================================================================================== */
+(function () {
+'use strict';
+var $ = function (id) { return document.getElementById(id); };
+function setStatus(t) { $('status').textContent = t; }
+if (!window.THREE) { setStatus('Three.js did not load. Check the internet connection and refresh.'); return; }
+
+// =====================================================================
+// 1. TUNING - the numbers worth playing with
+// =====================================================================
+var T = {
+  EYE: 13,             // metres from the ground to your eyes
+  WALK: 4.5,           // walking speed, m/s
+  STRIDE: 4.6,         // metres per full left+right cycle
+  SNAP: 30,            // degrees per snap turn
+  REACH: 13,           // how far out the fist sits
+  ARM_SPRING: 9,       // how hard the motors pull the arm to where you aim
+  ARM_DAMP: 4.4,       // friction. Lower = more overshoot
+  ARM_MAX_SPEED: 1.5, // radians/s. THE heaviness number
+  ARM_MAX_ACCEL: 6.5,
+  FIST_R: 1.5,
+  BODY_R: 2.3,         // how close the legs can get to a wall
+  MAX_MOVING: 70,      // most chunks flying at once
+  MAX_CHIPS: 200,
+  POWER: 1.3,          // how hard you hit. 2 = houses are made of crackers
+  TOUGH: 1.6,          // how many times its normal load a wall can carry before it starts to give
+  MAX_PILES: 70,
+  MAX_DUST: 80,
+  HOLD_LIMIT: 1, WALL_LIMIT: 1,       // how many chunks sideways a house can bridge before it gives way
+  EDGE: 40             // edge of the map
+};
+var SENS = [                       // arm sensitivity 1..5
+  { speed: 0.6, gain: 1.0 }, { speed: 0.8, gain: 1.0 }, { speed: 1.0, gain: 1.0 },
+  { speed: 1.35, gain: 1.15 }, { speed: 1.75, gain: 1.3 }   // gain = small wrist move, bigger arm move
+];
+var settings = { sens: 3, vignette: true, fps: true, day: true, fancy: true, look: 0, blur: true };
+try { var sv = JSON.parse(localStorage.getItem('onearm') || '{}');
+  if (sv.sens >= 1 && sv.sens <= 5) settings.sens = Math.round(sv.sens);
+  if (typeof sv.vignette === 'boolean') settings.vignette = sv.vignette;
+  if (typeof sv.fps === 'boolean') settings.fps = sv.fps;
+  if (typeof sv.day === 'boolean') settings.day = sv.day;
+  if (typeof sv.fancy === 'boolean') settings.fancy = sv.fancy;
+  if (typeof sv.blur === 'boolean') settings.blur = sv.blur;
+  if (sv.look >= 0 && sv.look <= 4) settings.look = Math.round(sv.look);
+} catch (e) {}
+function saveSettings() { try { localStorage.setItem('onearm', JSON.stringify(settings)); } catch (e) {} }
+
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+function rnd(a, b) { return a + Math.random() * (b - a); }
+var DEG = Math.PI / 180;
+function V(x, y, z) { return new THREE.Vector3(x, y, z); }
+// Seeded random for scenery, so the map is identical every time you load it
+var seed = 7; function srnd(a, b) { seed = (seed * 16807) % 2147483647; return a + (seed / 2147483647) * (b - a); }
+
+// =====================================================================
+// 2. RENDERER, SCENE, RIG
+// =====================================================================
+var renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); }
+catch (e) { setStatus('This browser could not start WebGL (3D graphics).'); return; }
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local');
+renderer.info.autoReset = false;
+document.body.insertBefore(renderer.domElement, document.body.firstChild);
+
+var scene = new THREE.Scene();
+var camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.05, 320);
+camera.rotation.order = 'YXZ';
+// rig = the mech. seat = you inside it. The seat gets twisted once at the start, so the
+// cockpit faces whichever way you were looking when you pressed ENTER VR.
+var rig = new THREE.Group(), seat = new THREE.Group();
+rig.position.set(0, T.EYE, 27);
+rig.add(seat); seat.add(camera); scene.add(rig);
+window.addEventListener('resize', function () {
+  if (state.vr) return;
+  camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+var state = { vr: false, started: false, time: 0, alarm: 0, needCentre: false };
+
+// =====================================================================
+// 3. THE WORLD SHADER
+// Three.js can do spotlights and shadows itself, but for the Go that's too slow.
+// This does moonlight per corner (cheap) and the searchlight per pixel (looks smooth).
+// Trick: fog INSIDE the searchlight cone glows, so you get a visible beam for free
+// instead of drawing a big see-through cone over the whole screen.
+// =====================================================================
+var U = {
+  uLP: { value: V(0, 14, 0) }, uLD: { value: V(0, 0, -1) }, uLI: { value: 1 },
+  uFog: { value: new THREE.Color(0.085, 0.108, 0.130) }, uH: { value: 800 }, uFlash: { value: 0 }, uTime: { value: 0 }, uRig: { value: V(0, 0, 0) },
+  // time of day: ambient light from below / above, the sun (or moon), its direction, fog thickness
+  uDay: { value: 1 }, uLo: { value: V(0, 0, 0) }, uHi: { value: V(0, 0, 0) }, uSun: { value: V(0, 0, 0) }, uSunD: { value: V(0, 1, 0) }, uFogK: { value: 0 },
+  uSkyT: { value: V(0, 0, 0) }, uGnd: { value: V(0, 0, 0) }, uNrm: { value: null }, uDet: { value: null }, uLift: { value: V(0, 0, 0) }, uGain: { value: V(1, 1, 1) }, uCS: { value: new THREE.Vector2(1, 1) }      // what shiny things reflect, and the bump maps
+};
+// COLOUR GRADING. Films do this last, over the finished picture. That needs an extra full-screen pass,
+// which the Go can't afford, so every shader does it to its own pixels just before writing them. Same result.
+//   lift = tint for the shadows, gain = tint for the highlights, uCS = contrast and saturation
+var GRADE = 'uniform vec3 uLift; uniform vec3 uGain; uniform vec2 uCS; vec3 grade(vec3 c){ c = clamp(c*uGain + uLift*(1.0-c), 0.0, 1.0);' +
+  'vec3 k = c*c*(3.0-2.0*c); c = mix(c, k, uCS.x-1.0); return mix(vec3(dot(c, vec3(0.30,0.59,0.11))), c, uCS.y); }';
+var LOOKS = [
+  { name: 'film',   lift: [0.012, 0.018, 0.034], gain: [1.05, 1.01, 0.95], c: 1.28, s: 1.00 },
+  { name: 'golden', lift: [0.030, 0.012, 0.022], gain: [1.12, 1.00, 0.82], c: 1.18, s: 1.04 },
+  { name: 'cold',   lift: [0.004, 0.022, 0.044], gain: [0.93, 1.00, 1.05], c: 1.45, s: 0.68 },
+  { name: 'faded',  lift: [0.085, 0.080, 0.095], gain: [0.98, 0.96, 0.90], c: 1.00, s: 0.80 },
+  { name: 'off',    lift: [0, 0, 0], gain: [1, 1, 1], c: 1, s: 1 } ];
+function setLook(i) { var l = LOOKS[i]; U.uLift.value.fromArray(l.lift); U.uGain.value.fromArray(l.gain); U.uCS.value.set(l.c, l.s); }
+var BEAM = [
+  GRADE,
+  'uniform vec3 uLP; uniform vec3 uLD; uniform vec3 uFog; uniform float uLI;',
+  'float coneAt(vec3 dir){ return smoothstep(0.900, 0.975, dot(dir, uLD)) * uLI; }',            // soft: haze in the air
+  'float poolAt(vec3 dir){ return smoothstep(0.944, 0.952, dot(dir, uLD)) * uLI; }',            // hard-edged: the circle on surfaces
+  // tiny noise that hides colour banding, which dark scenes show badly on the Go screen
+  'float dither(){ return (fract(52.9829189*fract(dot(gl_FragCoord.xy, vec2(0.06711056,0.00583715))))-0.5)/160.0; }'
+].join('\n');
+var WORLD_VS = [
+  'attribute vec3 aTan; attribute vec2 aMat; varying vec3 vT; varying vec2 vM;      // aMat = roughness, metalness',
+  'attribute vec3 aCol; attribute vec2 aFx; uniform float uFlash; uniform float uDay; uniform vec3 uLo; uniform vec3 uHi; uniform vec3 uSun; uniform vec3 uSunD;',      // aFx.x = takes the house paint, aFx.y = glows
+  'varying vec3 vW; varying vec3 vN; varying vec3 vC; varying vec3 vA; varying vec2 vUv; varying float vG;',
+  'void main(){',
+  '  vec4 p = vec4(position,1.0); vec3 n = normal; vec3 tn = aTan; vec3 tint = vec3(1.0); float on = 1.0;',
+  '  #ifdef USE_INSTANCING',
+  '    p = instanceMatrix * p; n = mat3(instanceMatrix) * n; tn = mat3(instanceMatrix) * tn;',
+  '  #endif',
+  '  #ifdef USE_INSTANCING_COLOR',
+  '    tint = abs(instanceColor); on = step(0.0, instanceColor.r);',   // negative paint = power cut
+  '  #endif',
+  '  vec4 w = modelMatrix * p; vW = w.xyz; vN = normalize(mat3(modelMatrix) * n + vec3(0.0,1e-6,0.0));',
+  '  vT = mat3(modelMatrix) * tn; vM = mix(aMat, vec2(0.07, 0.0), step(0.3, abs(aFx.y)));',
+  '  float lit = max(aFx.y, 0.0); vC = aCol * mix(vec3(1.0), tint, aFx.x); vC *= 1.0 - 0.85*lit*(1.0-on); vG = lit * on * (1.0-uDay);',
+  '  vC = mix(vC, vec3(0.36,0.50,0.54), step(0.3, abs(aFx.y)) * uDay);   // glass reflects the sky in daytime',
+  '  vUv = uv;',
+  '  vA = mix(uLo, uHi, vN.y*0.5+0.5) + uSun * max(dot(vN, uSunD), 0.0) + uFlash*vec3(0.30,0.36,0.46)*(0.5+0.5*vN.y);',
+  '  gl_Position = projectionMatrix * viewMatrix * w;',
+  '}'].join('\n');
+// PBR = "physically based rendering". Every surface gets two numbers:
+//   roughness: 0 = mirror, 1 = chalk      metalness: 0 = paint/brick/wood, 1 = bare metal
+// and the maths works out how light bounces. Three.js has this built in, but it's made for
+// desktop GPUs. This is a cut-down mobile version: one light, and a made-up sky to reflect.
+var PBR_LIB = [
+  'uniform vec3 uSkyT; uniform vec3 uGnd; uniform vec3 uLo; uniform vec3 uHi;',
+  'vec3 skyAt(vec3 R, float rough, vec3 soft){',                              // the "reflection": ground, horizon, sky. Rough things see a blur
+  '  vec3 e = mix(uGnd, uFog, smoothstep(-0.18, 0.10, R.y)); e = mix(e, uSkyT, smoothstep(0.08, 0.85, R.y)); return mix(e, soft, rough*rough); }',
+  'vec3 envBrdf(vec3 F0, float rough, float nv){',                            // edges of things always reflect more (Fresnel)
+  '  vec4 q = rough*vec4(-1.0,-0.0275,-0.572,0.022) + vec4(1.0,0.0425,1.04,-0.04); float a4 = min(q.x*q.x, exp2(-9.28*nv))*q.x + q.y;',
+  '  vec2 ab = vec2(-1.04,1.04)*a4 + q.zw; return F0*ab.x + ab.y; }',
+  'float ggx(vec3 N, vec3 V, vec3 L, float rough){',                          // the bright highlight: small and sharp on smooth things, wide and faint on rough
+  '  vec3 H = normalize(L + V); float nh = max(dot(N,H),0.0), lh = max(dot(L,H),0.0), a = rough*rough, a2 = a*a; float d = nh*nh*(a2-1.0)+1.0;',
+  '  return min(a2 / (4.0*d*d*max(0.1, lh*lh)*(rough+0.5)), 12.0); }'
+].join('\n');
+var WORLD_FS = [
+  BEAM, 'uniform sampler2D uTex; uniform float uFogK; uniform float uDay;',
+  'varying vec3 vW; varying vec3 vN; varying vec3 vC; varying vec3 vA; varying vec2 vUv; varying float vG; varying vec3 vT; varying vec2 vM;',
+  '#ifdef PBR', PBR_LIB, 'uniform sampler2D uNrm; uniform vec3 uSun; uniform vec3 uSunD;', '#endif',
+  'void main(){',
+  '  vec3 base = texture2D(uTex, vUv).rgb * vC;',
+  '  vec3 d = vW - uLP; float dist = length(d); d /= dist;',
+  '  float cone = coneAt(d), beam = (poolAt(d)*0.85 + cone*0.22) * 2.5 / (1.0 + dist*dist*0.0011);',
+  '  #ifdef PBR',
+  '    vec3 N = normalize(vN);',
+  '    #ifdef GROUND',
+  '      vec4 nr = texture2D(uNrm, vW.xz*0.21); N = normalize(N + vec3(nr.x-0.5, 0.0, nr.y-0.5)*1.5); base *= 0.72 + 0.56*nr.w;',
+  '      float ao = 1.0;',
+  '    #else',
+  '      vec4 nr = texture2D(uNrm, vUv); vec3 T = normalize(vT + vec3(1e-5)); vec2 b = nr.xy*2.0-1.0; N = normalize(N + T*b.x + cross(N,T)*b.y);',
+  '      float ao = nr.w;',
+  '    #endif',
+  '    vec3 V = normalize(cameraPosition - vW); float rough = clamp(vM.x*(0.5+nr.z), 0.06, 1.0), nv = max(dot(N,V), 0.02);',
+  '    vec3 F0 = mix(vec3(0.045), base, vM.y), diff = base*(1.0-vM.y);',
+  '    vec3 amb = mix(uLo, uHi, N.y*0.5+0.5), sun = uSun*max(dot(N,uSunD), 0.0), spot = beam*vec3(1.0,0.96,0.86)*(max(dot(N,-d),0.0)*0.85+0.15);',
+  '    vec3 L = uDay > 0.5 ? uSunD : -d;',
+  '    vec3 col = diff*(amb*ao + sun + spot + (vA - mix(uLo,uHi,vN.y*0.5+0.5) - uSun*max(dot(vN,uSunD),0.0)));',     // last bit = lightning flash
+  '    col += (uDay > 0.5 ? sun : spot) * F0 * ggx(N, V, L, rough) * 2.4;',
+  '    col += skyAt(reflect(-V, N), rough, amb*0.9) * envBrdf(F0, rough, nv) * ao;',
+  '  #else',
+  '    vec3 col = base*(vA + beam*(max(dot(vN,-d),0.0)*0.85+0.15)*vec3(1.0,0.96,0.86));',
+  '  #endif',
+  '  col = mix(col, vC*1.25, vG);',
+  '  float f = (1.0 - exp(-dist*dist*uFogK)) * (1.0 - vG*0.45);',
+  '  col = mix(col, uFog + cone*vec3(0.135,0.135,0.120), f);',
+  '  gl_FragColor = vec4(grade(col) + dither(), 1.0);',
+  '}'].join('\n');
+var worldMats = [];
+function worldMat(tex, side, ground) {
+  // Every mesh gets its OWN material object. In r125, sharing one between instanced and
+  // normal meshes draws things in the wrong place. The U.* uniforms are still shared.
+  var m = new THREE.ShaderMaterial({ vertexShader: WORLD_VS, fragmentShader: WORLD_FS, side: side || THREE.FrontSide,
+    uniforms: { uLP: U.uLP, uLD: U.uLD, uLI: U.uLI, uFog: U.uFog, uTex: { value: tex }, uFlash: U.uFlash, uDay: U.uDay, uLo: U.uLo, uHi: U.uHi, uSun: U.uSun, uSunD: U.uSunD, uFogK: U.uFogK, uSkyT: U.uSkyT, uGnd: U.uGnd, uNrm: ground ? U.uDet : U.uNrm, uLift: U.uLift, uGain: U.uGain, uCS: U.uCS } });
+  m.defines = {}; if (settings.fancy) m.defines.PBR = 1; if (ground) m.defines.GROUND = 1; worldMats.push(m); return m;
+}
+
+// One 1024 texture split in 4 squares: weatherboard, roofing iron, timber, scuffed metal
+function canvasTex(w, h, draw) {
+  var c = document.createElement('canvas'); c.width = w; c.height = h;
+  var g = c.getContext('2d'); draw(g, w, h);
+  var t = new THREE.CanvasTexture(c); t.userData = { g: g, c: c };
+  t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy()); return t;
+}
+var atlas = canvasTex(1024, 1024, function (g) {
+  var S = 512, i, j;
+  g.fillStyle = '#e6e6e6'; g.fillRect(0, 0, 1024, 1024);
+  g.fillStyle = '#a39f99'; g.fillRect(0, 0, S, S);              // bricks (top left): 8 rows, 4 across, each one its own shade
+  for (i = 0; i < 8; i++) for (j = -1; j < 4; j++) {
+    var bw = S / 4, bh = S / 8, bx = j * bw + (i % 2 ? bw / 2 : 0), bv = Math.floor(srnd(206, 248)), x0 = Math.max(bx + 4, 0), x1 = Math.min(bx + bw - 4, S);
+    if (j === 3 && i % 2) x1 = S; if (x1 <= x0) continue;
+    g.fillStyle = 'rgb(' + bv + ',' + bv + ',' + bv + ')'; g.fillRect(x0, i * bh + 4, x1 - x0, bh - 8);
+    g.fillStyle = 'rgba(255,255,255,.22)'; g.fillRect(x0, i * bh + 4, x1 - x0, 5); g.fillStyle = 'rgba(0,0,0,.2)'; g.fillRect(x0, (i + 1) * bh - 9, x1 - x0, 5);
+  }
+  g.fillStyle = '#ececec'; g.fillRect(S, 0, S, S);                // fired clay (top right): soft blotches
+  for (i = 0; i < 90; i++) { g.fillStyle = srnd(0, 1) < 0.6 ? 'rgba(120,110,105,' + srnd(0.03, 0.10) + ')' : 'rgba(255,255,255,' + srnd(0.05, 0.16) + ')'; var cr = srnd(14, 70); g.beginPath(); g.arc(clamp(S + srnd(0, S), S + cr, 2 * S - cr), clamp(srnd(0, S), cr, S - cr), cr, 0, 7); g.fill(); }
+  for (i = 0; i < 6; i++) {                                   // floorboards (bottom left)
+    var v = Math.floor(srnd(175, 225)); g.fillStyle = 'rgb(' + v + ',' + v + ',' + v + ')';
+    g.fillRect(0, S + i * S / 6, S, S / 6 - 5); g.fillStyle = '#4a4a4a'; g.fillRect(0, S + (i + 1) * S / 6 - 5, S, 5);
+  }
+  function grime(x0, y0, n, a, streak) {
+    for (j = 0; j < n; j++) {
+      var dark = srnd(0, 1) < 0.65; g.fillStyle = dark ? 'rgba(0,0,0,' + srnd(0.02, a) + ')' : 'rgba(255,255,255,' + srnd(0.02, a) + ')';
+      var px = srnd(0, S - 10), py = srnd(0, S - 10), pw = srnd(2, streak ? 9 : 46), ph = srnd(2, streak ? 150 : 40);
+      g.fillRect(x0 + px, y0 + py, Math.min(pw, S - px), Math.min(ph, S - py));
+    }
+  }
+  grime(0, S, 40, 0.06, false); grime(S, S, 24, 0.05, false);
+  g.strokeStyle = 'rgba(30,30,30,.4)'; g.lineWidth = 6; g.strokeRect(S + 26, S + 26, S - 52, S - 52);
+});
+// BUMP MAPS, made in code. Paint a height picture (white = high), measure the slope at every
+// pixel, and store it as a colour. The shader uses that to tilt the light, so flat bricks look
+// like they have real edges. Channels: red+green = slope, blue = roughness, alpha = shade in the cracks.
+function bumpTexture(size, tile, paint, info) {
+  var c = document.createElement('canvas'); c.width = c.height = size; var g = c.getContext('2d'); paint(g, size);
+  var px = g.getImageData(0, 0, size, size).data, H = new Float32Array(size * size), out = new Uint8Array(size * size * 4), x, y, i;
+  for (i = 0; i < H.length; i++) H[i] = px[i * 4] / 255;
+  for (y = 0; y < size; y++) for (x = 0; x < size; x++) {
+    var o = info(x, y, H[y * size + x]); H[y * size + x] += (Math.random() - 0.5) * o.grain;
+  }
+  for (y = 0; y < size; y++) for (x = 0; x < size; x++) {
+    var l = tile ? (x + size - 1) % size : Math.max(x - 1, 0), rr = tile ? (x + 1) % size : Math.min(x + 1, size - 1), u = tile ? (y + size - 1) % size : Math.max(y - 1, 0), dn = tile ? (y + 1) % size : Math.min(y + 1, size - 1);
+    var q = info(x, y, H[y * size + x]), k = q.bump, dx = (H[y * size + l] - H[y * size + rr]) * k, dy = (H[dn * size + x] - H[u * size + x]) * k, t = ((size - 1 - y) * size + x) * 4;
+    out[t] = clamp(dx * 0.5 + 0.5, 0, 1) * 255; out[t + 1] = clamp(dy * 0.5 + 0.5, 0, 1) * 255; out[t + 2] = clamp(q.rough, 0, 1) * 255; out[t + 3] = clamp(q.ao, 0, 1) * 255;
+  }
+  var tx = new THREE.DataTexture(out, size, size, THREE.RGBAFormat); tx.magFilter = THREE.LinearFilter; tx.minFilter = THREE.LinearMipmapLinearFilter; tx.generateMipmaps = true;
+  if (tile) tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy()); tx.needsUpdate = true; return tx;
+}
+U.uNrm.value = bumpTexture(512, false, function (g) {
+  var S = 256, i, j, k; g.fillStyle = '#808080'; g.fillRect(0, 0, 512, 512);
+  g.fillStyle = '#303030'; g.fillRect(0, 0, S, S);
+  for (i = 0; i < 8; i++) for (j = -1; j < 4; j++) { var bx = j * 64 + (i % 2 ? 32 : 0); for (k = 0; k < 4; k++) { var a = Math.max(bx + 1.5 + k, 0), b = Math.min(bx + 62.5 - k, S), v = 80 + k * 36; if (b > a) { g.fillStyle = 'rgb(' + v + ',' + v + ',' + v + ')'; g.fillRect(a, i * 32 + 1.5 + k, b - a, 29 - 2 * k); } } }
+  for (i = 0; i < 70; i++) { var w = Math.floor(srnd(100, 150)); g.fillStyle = 'rgba(' + w + ',' + w + ',' + w + ',.5)'; var cr = srnd(4, 22); g.beginPath(); g.arc(S + clamp(srnd(0, S), cr, S - cr), clamp(srnd(0, S), cr, S - cr), cr, 0, 7); g.fill(); }
+  for (i = 0; i < 260; i++) { g.fillStyle = srnd(0, 1) < 0.5 ? 'rgba(90,90,90,.5)' : 'rgba(165,165,165,.4)'; g.fillRect(srnd(0, 200), S + srnd(0, 255), srnd(20, 56), 1); }
+  g.fillStyle = '#202020'; for (i = 1; i <= 6; i++) g.fillRect(0, S + i * S / 6 - 3, S, 3);
+  for (i = 0; i < 46; i++) { g.strokeStyle = 'rgba(70,70,70,.5)'; g.lineWidth = 1; g.beginPath(); var sx = S + srnd(20, 230), sy = S + srnd(20, 230); g.moveTo(sx, sy); g.lineTo(clamp(sx + srnd(-26, 26), S + 16, 496), clamp(sy + srnd(-14, 14), S + 16, 496)); g.stroke(); }
+  g.strokeStyle = '#484848'; g.lineWidth = 3; g.strokeRect(S + 13, S + 13, S - 26, S - 26); g.fillStyle = '#808080'; g.fillRect(500, 500, 12, 12);
+}, function (x, y, h) {
+  if (x > 498 && y > 498) return { bump: 0, grain: 0, rough: 0.5, ao: 1 };                                   // the plain square
+  if (x < 256 && y < 256) return { bump: 1.5, grain: 0.10, rough: 0.5 + (0.6 - h) * 0.25, ao: h < 0.35 ? 0.62 : 1 };   // brick
+  if (y < 256) return { bump: 1.6, grain: 0.09, rough: 0.5 + (h - 0.5) * 0.6, ao: 1 };                         // clay
+  if (x < 256) return { bump: 1.3, grain: 0.03, rough: 0.5 + (0.5 - h) * 0.4, ao: h < 0.25 ? 0.55 : 1 };       // timber
+  return { bump: 1.2, grain: 0.015, rough: 0.5 + (0.5 - h) * 0.9 + 0.08 * Math.sin(x * 0.07) * Math.sin(y * 0.09), ao: h < 0.35 ? 0.75 : 1 };   // painted steel, scratched
+});
+U.uDet.value = bumpTexture(256, true, function (g, n) {
+  g.fillStyle = '#808080'; g.fillRect(0, 0, n, n); for (var i = 0; i < 1500; i++) { var v = srnd(0, 1) < 0.5 ? 60 : 200, x = srnd(0, n), y = srnd(0, n), a = srnd(1, 4), b = srnd(1, 6); g.fillStyle = 'rgba(' + v + ',' + v + ',' + v + ',.22)'; g.fillRect(x, y, a, b); g.fillRect(x - n, y, a, b); g.fillRect(x, y - n, a, b); }
+}, function (x, y, h) { return { bump: 1.1, grain: 0.05, rough: 0.5, ao: 0.5 + (h - 0.5) * 0.9 }; });
+var Q_BOARD = 0, Q_IRON = 1, Q_WOOD = 2, Q_METAL = 3, Q_PLAIN = 4;
+var SURF = [[0.88, 0], [0.74, 0], [0.62, 0], [0.42, 0], [0.80, 0]];      // default roughness + metalness for each texture square
+var STEELM = [0.30, 1], PAINT = [0.40, 0], LEATHER = [0.52, 0], CLOTH = [1, 0], RUBBER = [0.70, 0];
+
+// ---------------------------------------------------------------------
+// GEOMETRY BUILDER: glue lots of boxes into ONE mesh ("merged mesh")
+// ---------------------------------------------------------------------
+function Geo() { this.p = []; this.n = []; this.u = []; this.c = []; this.f = []; this.i = []; this.t = []; this.s = []; this.m = new THREE.Matrix4(); }
+var FACES = [ // normal, right, up
+  [[0,0,1],[1,0,0],[0,1,0]], [[0,0,-1],[-1,0,0],[0,1,0]], [[1,0,0],[0,0,-1],[0,1,0]],
+  [[-1,0,0],[0,0,1],[0,1,0]], [[0,1,0],[1,0,0],[0,0,-1]], [[0,-1,0],[1,0,0],[0,0,1]]];
+var gv = V(0,0,0), gn = V(0,0,0);
+function uvIn(q, a, b) {
+  if (q === Q_PLAIN) return [0.985, 0.012];
+  var x0 = (q % 2) * 0.5, y0 = q < 2 ? 0.5 : 0;       // canvas top = v 1
+  return [x0 + 0.008 + a * 0.484, y0 + 0.008 + b * 0.484];
+}
+// o: {c:[r,g,b], q:texture square, tint, glow, seg:[x,y,z] splits, taper:[x,y] = size at the -z end, front/back: options for one face}
+Geo.prototype.box = function (x, y, z, sx, sy, sz, o) {
+  o = o || {}; var seg = o.seg || [1, 1, 1], h = [sx / 2, sy / 2, sz / 2], tp = o.taper || [1, 1];
+  for (var k = 0; k < 6; k++) {
+    if (o.skip && o.skip.indexOf(k) >= 0) continue;
+    var F = FACES[k], over = (o.face && o.face[k]) || o, q = over.q === undefined ? Q_PLAIN : over.q, col = over.c || o.c || [1, 1, 1];
+    var ra = Math.abs(F[1][0]) ? 0 : Math.abs(F[1][1]) ? 1 : 2, ua = Math.abs(F[2][0]) ? 0 : Math.abs(F[2][1]) ? 1 : 2;
+    var nr = seg[ra], nu = seg[ua], base = this.p.length / 3, a, b;
+    for (b = 0; b <= nu; b++) for (a = 0; a <= nr; a++) {
+      var s = a / nr * 2 - 1, t = b / nu * 2 - 1;
+      var L = [0, 1, 2].map(function (ax) { return (F[0][ax] + F[1][ax] * s + F[2][ax] * t) * h[ax]; });
+      if (o.taper) { var w = 0.5 - L[2] / sz; L[0] *= 1 + (tp[0] - 1) * w; L[1] *= 1 + (tp[1] - 1) * w; }
+      gv.set(x + L[0], y + L[1], z + L[2]).applyMatrix4(this.m); gn.set(F[0][0], F[0][1], F[0][2]).transformDirection(this.m);
+      this.p.push(gv.x, gv.y, gv.z); this.n.push(gn.x, gn.y, gn.z);
+      var ur = over.uv, uv = ur ? uvIn(q, ur[0] + a / nr * (ur[2] - ur[0]), ur[1] + b / nu * (ur[3] - ur[1])) : uvIn(q, a / nr, b / nu); this.u.push(uv[0], uv[1]);
+      this.c.push(col[0], col[1], col[2]); this.f.push(over.tint ? 1 : 0, over.glow || 0); var mt = over.m || o.m || SURF[q]; this.s.push(mt[0], mt[1]); gn.set(F[1][0], F[1][1], F[1][2]).transformDirection(this.m); this.t.push(gn.x, gn.y, gn.z);
+    }
+    for (b = 0; b < nu; b++) for (a = 0; a < nr; a++) {
+      var i0 = base + b * (nr + 1) + a, i2 = i0 + nr + 1; this.i.push(i0, i0 + 1, i2 + 1, i0, i2 + 1, i2);
+    }
+  }
+  return this;
+};
+// a box stretched between two points
+Geo.prototype.beam = function (a, b, w, h, o) {
+  var A = V(a[0], a[1], a[2]), B = V(b[0], b[1], b[2]), len = A.distanceTo(B), old = this.m.clone();
+  var m = new THREE.Matrix4().lookAt(A, B, Math.abs(B.y - A.y) > len * 0.95 ? V(0, 0, 1) : V(0, 1, 0));
+  m.setPosition(A.add(B).multiplyScalar(0.5)); this.m = old.clone().multiply(m);
+  this.box(0, 0, 0, w, h, len, o); this.m = old; return this;
+};
+Geo.prototype.at = function (x, y, z, rx, ry, rz) {
+  this.m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx || 0, ry || 0, rz || 0)).setPosition(x || 0, y || 0, z || 0); return this;
+};
+Geo.prototype.tri = function (pts, o) {   // flat polygon, corners counter-clockwise
+  var A = V().fromArray(pts[0]), nn = V().fromArray(pts[1]).sub(A).cross(V().fromArray(pts[2]).sub(A)).normalize(), base = this.p.length / 3, s = this;
+  pts.forEach(function (p) {
+    s.p.push(p[0], p[1], p[2]); s.n.push(nn.x, nn.y, nn.z);
+    var uv = uvIn(o.q === undefined ? Q_PLAIN : o.q, clamp(p[0] / 2 + 0.5, 0, 1), clamp(p[1] / 2 + 0.5, 0, 1)); s.u.push(uv[0], uv[1]);
+    var c = o.c || [1, 1, 1]; s.c.push(c[0], c[1], c[2]); s.f.push(o.tint ? 1 : 0, o.glow || 0); var mt = o.m || SURF[o.q === undefined ? Q_PLAIN : o.q]; s.s.push(mt[0], mt[1]); s.t.push(1, 0, 0);
+  });
+  for (var i = 1; i < pts.length - 1; i++) s.i.push(base, base + i, base + i + 1);
+  return this;
+};
+var ico = null;
+Geo.prototype.blob = function (x, y, z, rx, ry, rz, lo, hi, o) {
+  if (!ico) ico = new THREE.IcosahedronGeometry(1, 1).attributes.position;
+  for (var i = 0; i < ico.count; i++) {
+    var a = ico.getX(i), b = ico.getY(i), c = ico.getZ(i), k = clamp(b * 0.5 + 0.5, 0, 1); gv.set(x + a * rx, y + b * ry, z + c * rz).applyMatrix4(this.m); gn.set(a / rx, b / ry, c / rz).transformDirection(this.m);
+    this.i.push(this.p.length / 3); this.p.push(gv.x, gv.y, gv.z); this.n.push(gn.x, gn.y, gn.z); this.u.push(0.985, 0.012); this.c.push(lo[0] + (hi[0] - lo[0]) * k, lo[1] + (hi[1] - lo[1]) * k, lo[2] + (hi[2] - lo[2]) * k); this.f.push(o && o.tint ? 1 : 0, 0); this.s.push(0.95, 0); this.t.push(1, 0, 0);
+  }
+  return this;
+};
+Geo.prototype.build = function () {
+  var g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(this.u, 2)); g.setAttribute('aCol', new THREE.Float32BufferAttribute(this.c, 3));
+  g.setAttribute('aFx', new THREE.Float32BufferAttribute(this.f, 2)); g.setAttribute('aTan', new THREE.Float32BufferAttribute(this.t, 3)); g.setAttribute('aMat', new THREE.Float32BufferAttribute(this.s, 2)); g.setIndex(this.i); return g;
+};
+
+// =====================================================================
+// 4. INSTANCED POOLS
+// A pool = one mesh drawn many times in a single draw call. Each copy just has its own
+// matrix (position + rotation + size). Hidden copies get shrunk to nothing.
+// =====================================================================
+var HIDE = new THREE.Matrix4().makeScale(0, 0, 0).setPosition(0, -400, 0), tmpM = new THREE.Matrix4(), tmpC = new THREE.Color();
+var pools = [];
+function Pool(geo, max, painted) {
+  this.mesh = new THREE.InstancedMesh(geo, worldMat(atlas), max); this.mesh.frustumCulled = false;
+  this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  this.max = max; this.used = 0; this.lo = 1e9; this.hi = -1;
+  for (var i = 0; i < max; i++) { this.mesh.setMatrixAt(i, HIDE); if (painted) this.mesh.setColorAt(i, tmpC.setRGB(1, 1, 1)); }
+  scene.add(this.mesh); pools.push(this);
+}
+Pool.prototype.set = function (i, pos, quat, scl) { this.mat(i, tmpM.compose(pos, quat, scl)); };
+Pool.prototype.mat = function (i, m) { this.mesh.setMatrixAt(i, m); if (i < this.lo) this.lo = i; if (i > this.hi) this.hi = i; };
+Pool.prototype.paint = function (i, r, g, b) { var a = this.mesh.instanceColor; a.setXYZ(i, r, g, b); a.needsUpdate = true; };
+Pool.prototype.flush = function () {      // only re-send the matrices that changed
+  if (this.hi < 0) return;
+  var a = this.mesh.instanceMatrix; a.updateRange.offset = this.lo * 16; a.updateRange.count = (this.hi - this.lo + 1) * 16;
+  a.needsUpdate = true; this.lo = 1e9; this.hi = -1;
+};
+
+// =====================================================================
+// 5. THE PLACE: ground, sky, trees, lamps
+// =====================================================================
+var LAMPS = [[-26, 12.4, 0], [-10, 12.4, 0], [2.6, 12.4, 0], [19, 12.4, 0], [-18, 21.6, 0], [-4, 21.6, 0], [12, 21.6, 0], [28, 21.6, 0], [-20, -14, 0], [14, -17, 0]];     // x, z, facing
+var groundTex, groundMesh;
+(function ground() {
+  function paint(night) { seed = 31; return canvasTex(1024, 1024, function (g, w) {
+    var W = 160, k = w / W, i; function R(x1, z1, x2, z2, c) { g.fillStyle = c; g.fillRect((x1 + W / 2) * k, (z1 + W / 2) * k, (x2 - x1) * k, (z2 - z1) * k); }
+    R(-80, -80, 80, 80, '#8a9a50');
+    for (i = -40; i < 40; i++) for (var gj = -40; gj < 40; gj++) { g.globalAlpha = srnd(0, 0.13); R(i * 2, gj * 2, i * 2 + 2, gj * 2 + 2, srnd(0, 1) < 0.5 ? '#6f8443' : '#a7ae62'); }     // blocky lawn squares
+    g.globalAlpha = 1;
+    R(-80, 11.6, 80, 13.2, '#c2b9a7'); R(-80, 20.8, 80, 22.2, '#c2b9a7');         // footpaths
+    R(-80, 13.2, 80, 20.8, '#77736f');                                            // road
+    R(-80, 13.2, 80, 13.45, '#a5a298'); R(-80, 20.55, 80, 20.8, '#a5a298');       // kerbs
+    for (i = -80; i < 80; i += 4) R(i, 16.92, i + 2, 17.08, '#e4dcc4');
+    for (i = -80; i < 80; i += 1.6) { R(i, 11.6, i + 0.06, 13.2, '#a0978a'); R(i, 20.8, i + 0.06, 22.2, '#a0978a'); }
+    R(6.6, -2, 10, 13.2, '#a59c8d'); R(-1.7, 4, -0.3, 11.6, '#d6c6a4');           // drive and front path
+    for (i = 0; i < 60; i++) { g.globalAlpha = srnd(0.03, 0.1); var rx = srnd(-80, 78), rz = srnd(13.4, 20); R(rx, rz, rx + srnd(0.2, 3), rz + srnd(0.1, 0.5), srnd(0, 1) < 0.7 ? '#1d1e20' : '#77797b'); }
+    g.globalAlpha = 1;
+    if (night) LAMPS.forEach(function (l) {                                                  // lamp light is painted on, so it costs nothing
+      var cx = (l[0] + W / 2) * k, cz = (l[1] + W / 2) * k, gr = g.createRadialGradient(cx, cz, 0, cx, cz, 9 * k);
+      gr.addColorStop(0, 'rgba(255,190,95,.55)'); gr.addColorStop(1, 'rgba(255,170,70,0)'); g.fillStyle = gr; g.fillRect(cx - 9 * k, cz - 9 * k, 18 * k, 18 * k);
+    });
+  }); }
+  var W = 160; groundTex = [paint(true), paint(false)];
+  var S = 300, g = new THREE.PlaneGeometry(S, S, 1, 1), n = 4, uv = g.attributes.uv, i;
+  for (i = 0; i < n; i++) uv.setXY(i, (uv.getX(i) - 0.5) * S / W + 0.5, (uv.getY(i) - 0.5) * S / W + 0.5);  // edges stretch, so the road runs off into fog
+  g.setAttribute('aCol', new THREE.Float32BufferAttribute([1,1,1,1,1,1,1,1,1,1,1,1], 3)); g.setAttribute('aFx', new THREE.Float32BufferAttribute([0,0,0,0,0,0,0,0], 2));
+  g.setAttribute('aTan', new THREE.Float32BufferAttribute([1,0,0,1,0,0,1,0,0,1,0,0], 3)); g.setAttribute('aMat', new THREE.Float32BufferAttribute([0.9,0,0.9,0,0.9,0,0.9,0], 2));
+  g.rotateX(-Math.PI / 2);
+  var m = new THREE.Mesh(g, worldMat(groundTex[0], undefined, true)); groundMesh = m; m.renderOrder = 5; scene.add(m);
+})();
+var sky = new THREE.Mesh(new THREE.SphereGeometry(150, 24, 14), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, uniforms: { uLP: U.uLP, uLD: U.uLD, uLI: U.uLI, uFog: U.uFog, uFlash: U.uFlash, uDay: U.uDay, uLift: U.uLift, uGain: U.uGain, uCS: U.uCS },
+  vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+  fragmentShader: BEAM + '\nuniform float uFlash; uniform float uDay; varying vec3 vD; void main(){ vec3 d = normalize(vD);' +
+    'vec3 c = mix(uFog, vec3(0.018,0.026,0.040), smoothstep(0.0,0.55,d.y));' +
+    'float m = dot(d, normalize(vec3(-0.48,0.42,-0.77)));' +                       // the moon, smeared by fog
+    'c += vec3(0.55,0.60,0.62)*smoothstep(0.9988,0.9994,m) + vec3(0.10,0.12,0.14)*pow(max(m,0.0),60.0);' +
+    'c += coneAt(d)*vec3(0.135,0.135,0.120)*(1.0-0.6*smoothstep(0.0,0.6,d.y));' +
+    'c += uFlash*vec3(0.17,0.20,0.27)*(1.0-0.5*d.y);' +
+    'float h = max(d.y, 0.0); vec3 b = mix(uFog, vec3(0.60,0.75,0.77), smoothstep(0.0,0.30,h)); b = mix(b, vec3(0.31,0.53,0.64), smoothstep(0.2,0.95,h));' +
+    'float q = dot(d, vec3(0.4467,0.7445,0.4963)); b += vec3(1.0,0.93,0.70)*(smoothstep(0.9965,0.9975,q) + 0.35*pow(max(q,0.0),90.0));' +      // the sun
+    'c = mix(c, b, uDay);' +
+    'gl_FragColor = vec4(grade(c) + dither(),1.0); }' }));
+sky.renderOrder = 9; sky.frustumCulled = false; scene.add(sky);    // drawn last: only fills pixels nothing else covered
+
+var QI = new THREE.Quaternion(), ONE = V(1, 1, 1), UP = V(0, 1, 0);
+(function trees() {
+  var g = new Geo(), k, i, H = [[0.8, 5.0, 2.5], [3.2, 8.2, 2.0], [6.0, 11.0, 1.35]];
+  g.box(0, 0.6, 0, 0.5, 1.4, 0.5, { c: [0.25, 0.2, 0.16] });
+  H.forEach(function (h) { for (k = 0; k < 7; k++) { var a = k / 7 * 6.283, b = (k + 1) / 7 * 6.283;
+    g.tri([[Math.cos(b) * h[2], h[0], Math.sin(b) * h[2]], [Math.cos(a) * h[2], h[0], Math.sin(a) * h[2]], [0, h[1], 0]], { c: k % 2 ? [0.29, 0.41, 0.33] : [0.24, 0.35, 0.29] }); } });
+  var P = new Pool(g.build(), 74, false), q = new THREE.Quaternion();
+  for (i = 0; i < 74; i++) {
+    var an = i / 74 * 6.283 + srnd(-0.04, 0.04), r = srnd(60, 80), x = Math.cos(an) * r, z = Math.sin(an) * r;
+    if (z > 9 && z < 25) z = z < 17 ? 7 - srnd(0, 4) : 27 + srnd(0, 4);
+    var s = srnd(0.8, 1.45); q.setFromAxisAngle(UP, srnd(0, 6)); P.set(i, V(x, 0, z), q, V(s, s * srnd(0.9, 1.2), s));
+  }
+  P.flush();
+})();
+
+// Skyline: plain brick boxes with a few lights on. All one mesh, one draw call. Stage 3 swaps in the real town.
+(function skyline() {
+  var g = new Geo(), B = [[-30, -50, 15, 11], [-11, -54, 18, 15], [9, -51, 13, 9], [27, -54, 17, 13], [50, -36, 16, 10], [54, -14, 18, 14], [-52, -30, 17, 13], [-55, -8, 15, 9], [-52, 36, 16, 12], [52, 38, 16, 11], [-24, 52, 18, 12], [3, 55, 16, 9], [26, 52, 17, 14]];
+  B.forEach(function (b, n) {
+    var w = b[2], h = b[3], c = [[0.72, 0.51, 0.42], [0.85, 0.77, 0.64], [0.62, 0.66, 0.60], [0.79, 0.65, 0.50]][n % 4], x, y, yaw = Math.abs(b[0]) > 40 ? (b[0] > 0 ? -1 : 1) * Math.PI / 2 : b[1] > 0 ? Math.PI : 0;
+    g.at(b[0], 0, b[1], 0, yaw, 0).box(0, h / 2, 0, w, h, 11, { c: c, skip: [5] }).box(0, h + 0.3, 0, w + 0.8, 0.9, 11.8, { c: [0.74, 0.70, 0.63] });
+    var aw = [[0.60, 0.28, 0.23], [0.27, 0.42, 0.41], [0.74, 0.56, 0.30]][n % 3];      // shopfront + stripy awning
+    g.box(0, 1.6, 5.55, w - 3, 2.6, 0.12, { c: [0.10, 0.13, 0.16], glow: -1, skip: [1, 5] }); for (x = 0; x < 8; x++) g.box(-w / 2 + 1.2 + (x + 0.5) * (w - 2.4) / 8, 3.3, 6.2, (w - 2.4) / 8, 0.3, 1.6, { c: x % 2 ? [0.90, 0.85, 0.74] : aw });
+    for (y = 5; y < h - 1.5; y += 3.2) for (x = -w / 2 + 2; x < w / 2 - 1; x += 3) { var on = srnd(0, 1) < 0.2; g.box(x, y + 0.4, 5.56, 1.5, 1.7, 0.1, { c: on ? [0.95, 0.68, 0.34] : [0.10, 0.12, 0.15], glow: on ? 0.8 : -1, skip: [1, 5] }); }
+  });
+  var m = new THREE.Mesh(g.build(), worldMat(atlas)); m.renderOrder = 6; m.frustumCulled = false; scene.add(m);
+})();
+
+// PROCEDURAL INSTANCING
+// 2,300 grass tufts, flowers, rocks and shrubs, and JavaScript never stores where a single one is.
+// The GPU gets a grid of numbered cells that wraps around you like a treadmill. For each cell it turns
+// the cell's address into "random" numbers (a hash), and uses those to pick spot, spin, size and colour.
+// Same address = same numbers, so walk away and come back and every tuft is exactly where you left it.
+var scatter = (function () {
+  var HEAD = ['attribute vec2 aCell; uniform float uN; uniform float uS; uniform vec3 uRig; uniform float uTime; uniform vec3 uLo; uniform vec3 uHi; uniform vec3 uSun; uniform vec3 uSunD; uniform float uDay; varying vec3 vC; varying vec3 vW; varying vec3 vN;',
+    'vec4 hash(vec2 p){ vec4 q = fract(vec4(p.xyx, p.y)*vec4(0.1031,0.1030,0.0973,0.1099)); q += dot(q, q.wzxy + 33.33); return fract((q.xxyz + q.yzzw)*q.zywx); }',
+    'float box2(vec2 p, vec2 a, vec2 b){ vec2 s = step(a,p)*step(p,b); return s.x*s.y; }',
+    'float grows(vec2 p){ return 1.0 - max(max(box2(p,vec2(-999.0,11.2),vec2(999.0,22.6)), box2(p,vec2(-5.8,-4.8),vec2(5.8,4.8))), max(box2(p,vec2(-2.0,4.0),vec2(0.0,11.7)), box2(p,vec2(6.3,-2.4),vec2(10.3,13.4)))); }',   // not on the road, house, path or drive
+    'void main(){ float span = uN*uS; vec2 c = mod(aCell*uS - uRig.xz, span) - span*0.5 + uRig.xz; vec2 id = floor(c/uS + 0.5); vec4 h = hash(id + 200.0), k = hash(id + 517.0);',
+    '  vec2 at = (id + (h.xy-0.5)*0.95)*uS; float far = length(at - uRig.xz), size = grows(at)*(1.0 - smoothstep(span*0.36, span*0.49, far));',
+    '  float a = h.z*6.283; mat2 R = mat2(cos(a), sin(a), -sin(a), cos(a)); vec3 p = position; vec3 n = normal;'].join('\n');
+  var LIT = '  vec4 w = vec4(p, 1.0); vW = w.xyz; vN = n; gl_Position = projectionMatrix*viewMatrix*w; }';
+  var FS = [BEAM, 'uniform float uFogK; uniform vec3 uLo; uniform vec3 uHi; uniform vec3 uSun; uniform vec3 uSunD; varying vec3 vC; varying vec3 vW; varying vec3 vN;',
+    'void main(){ vec3 d = vW-uLP; float dist = length(d); d /= dist; float cone = coneAt(d); vec3 N = normalize(vN);',
+    '  vec3 col = vC*(mix(uLo,uHi,N.y*0.5+0.5) + uSun*max(dot(N,uSunD),0.0) + (poolAt(d)*0.85+cone*0.22)*2.0/(1.0+dist*dist*0.0011));',
+    '  gl_FragColor = vec4(grade(mix(col, uFog + cone*vec3(0.135,0.135,0.120), 1.0-exp(-dist*dist*uFogK))) + dither(), 1.0); }'].join('\n');
+  function field(pos, nor, tip, N, S, body, order) {
+    var g = new THREE.InstancedBufferGeometry(), cells = [], i; g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    for (i = 0; i < N * N; i++) cells.push(i % N, Math.floor(i / N)); g.setAttribute('aCell', new THREE.InstancedBufferAttribute(new Float32Array(cells), 2)); g.instanceCount = N * N;
+    var m = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: THREE.DoubleSide, vertexShader: HEAD + body + LIT, fragmentShader: FS, uniforms: { uN: { value: N }, uS: { value: S }, uRig: U.uRig, uTime: U.uTime, uLo: U.uLo, uHi: U.uHi, uSun: U.uSun, uSunD: U.uSunD, uDay: U.uDay, uLP: U.uLP, uLD: U.uLD, uLI: U.uLI, uFog: U.uFog, uFogK: U.uFogK, uLift: U.uLift, uGain: U.uGain, uCS: U.uCS } }));
+    m.frustumCulled = false; m.renderOrder = order; scene.add(m); return m;
+  }
+  // a tuft = five pointy blades fanned out
+  var P = [], Nn = [], i; for (i = 0; i < 5; i++) { var a = i * 1.257, ca = Math.cos(a), sa = Math.sin(a), l = 0.16 + (i % 2) * 0.14, h = 0.62 + (i * 7 % 5) * 0.1; P.push(-sa * 0.09, 0, ca * 0.09, sa * 0.09, 0, -ca * 0.09, ca * l * 1.5, h, sa * l * 1.5); for (var j = 0; j < 3; j++) Nn.push(ca * 0.25, 0.95, sa * 0.25); }
+  var grass = field(P, Nn, 0, 46, 1.6, [
+    '  float t = clamp(p.y*1.3, 0.0, 1.0), flower = step(0.93, k.x)*step(0.55, p.y); p *= size*(0.8 + k.y*0.85); p.xz = R*p.xz;',
+    '  p.xz += t*t*0.12*vec2(sin(uTime*1.45 + at.x*0.35 + at.y*0.2), cos(uTime*1.21 + at.y*0.4))*size;',                              // wind
+    '  float squash = smoothstep(1.0, 3.2, far); p.y *= 0.25 + 0.75*squash;',                                                              // flattened under your feet
+    '  vC = mix(vec3(0.40,0.47,0.23), mix(vec3(0.62,0.68,0.34), vec3(0.74,0.69,0.42), k.z), t); vC = mix(vC, k.w < 0.5 ? vec3(0.93,0.88,0.76) : vec3(0.80,0.42,0.34), flower); p.xz += at;'].join('\n') + '\n', 11);
+  var ic = new THREE.IcosahedronGeometry(1, 1), bits = field(ic.attributes.position.array, ic.attributes.position.array, 0, 13, 5.2, [
+    '  float rock = step(0.45, k.x); size *= step(0.35, k.y)*(0.35 + k.z*k.z*0.9); p *= vec3(1.0, rock > 0.5 ? 0.55 : 0.8, 0.8 + 0.3*k.w); p += rock*0.16*sin(p.zxy*5.0 + h.w*20.0);',
+    '  p.xz = R*p.xz; n.xz = R*n.xz; vC = mix(mix(vec3(0.26,0.36,0.20), vec3(0.46,0.54,0.26), p.y*0.5+0.5), vec3(0.62,0.59,0.53)*(0.82+0.3*k.w), rock); p = p*size; p.y += size*0.25; p.xz += at;'].join('\n') + '\n', 11);
+  return { grass: grass, bits: bits };
+})();
+
+// GRAPHICS SWITCH: fancy = PBR + all the grass. Fast = the simple shader and no grass (rocks and shrubs stay).
+function setFancy(on) {
+  worldMats.forEach(function (m) { if (on) m.defines.PBR = 1; else delete m.defines.PBR; m.needsUpdate = true; });
+  scatter.grass.visible = on; }
+
+// Chunky clouds. One mesh, and it just slowly rotates around you.
+var clouds = (function () { var g = new Geo(), i, j; for (i = 0; i < 9; i++) { var a = i / 9 * 6.283 + srnd(-0.25, 0.25), d = srnd(92, 125), y = srnd(34, 62), w = srnd(8, 15); g.at(Math.cos(a) * d, y, Math.sin(a) * d, 0, -a + Math.PI / 2, 0);
+    for (j = 0; j < 5; j++) { var e = 1 - Math.abs(j - 2) * 0.24; g.blob((j - 2) * w * 0.42 + srnd(-1, 1), e * 1.4, srnd(-1.5, 1.5), w * 0.44 * e + 1, w * 0.26 * e + 0.6, w * 0.3 * e + 1, [1.45, 1.38, 1.30], [1.30, 1.18, 1.02]); } } g.at();
+  var m = new THREE.Mesh(g.build(), worldMat(atlas)); m.frustumCulled = false; m.renderOrder = 8; scene.add(m); return m; })();
+
+// SUN SHADOWS, the cheap way. Real shadows redraw the whole scene from the sun's view, too slow for the Go.
+// These are flat dark shapes on the grass, slid sideways by (height x sun slope). The fist gets one too,
+// which really helps you judge where a punch will land.
+var SX = -0.6, SZ = -0.667;
+function shadowMat() { return new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
+  vertexShader: 'void main(){ vec4 p = vec4(position,1.0);\n#ifdef USE_INSTANCING\n p = instanceMatrix*p;\n#endif\n gl_Position = projectionMatrix*modelViewMatrix*p; }', fragmentShader: 'void main(){ gl_FragColor = vec4(0.10,0.12,0.17,0.34); }' }); }
+var blobs = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 14).rotateX(-Math.PI / 2), shadowMat(), 16); blobs.frustumCulled = false; blobs.renderOrder = 10; scene.add(blobs);
+var hShade = new THREE.Mesh(new THREE.BufferGeometry(), shadowMat()), hShadeAt = -1; hShade.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(18), 3)); hShade.geometry.setIndex([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5]); hShade.frustumCulled = false; hShade.renderOrder = 10; scene.add(hShade);
+function updateShadows() {
+  blobs.visible = hShade.visible = settings.day; if (!settings.day) return;
+  var n = 0, i, p; function blob(x, h, z, rx, rz) { blobs.setMatrixAt(n++, tmpM.makeScale(rx, 1, rz).setPosition(x + h * SX, 0.035 + n * 0.001, z + h * SZ)); }
+  for (i = 0; i < props.length; i++) { p = props[i]; if (p.kind === 'tree') { if (p.down) blob(0, 0, 0, 0, 0); else blob(p.x, 5, p.z, 3.5, 3.5); } else if (p.kind === 'car') { var side = Math.abs(Math.sin(p.yaw)) > 0.5; blob(p.x, 0.5, p.z, side ? 2.9 : 1.5, side ? 1.5 : 2.9); } }
+  blob(rig.position.x, 11, rig.position.z, 3.6, 3.6); blob(arm.tip.x, arm.tip.y, arm.tip.z, 1.7, 1.7); blob(arm.elbow.x, arm.elbow.y, arm.elbow.z, 1.3, 1.3);
+  blobs.count = n; blobs.instanceMatrix.needsUpdate = true;
+  var k = clamp((house.standing / house.total - 0.15) / 0.7, 0, 1) * 6; if (Math.abs(k - hShadeAt) > 0.05) { hShadeAt = k; var a = SX * k, b = SZ * k;
+    [[5.3, 4.3], [5.3, -4.3], [5.3 + a, -4.3 + b], [-5.3 + a, -4.3 + b], [-5.3 + a, 4.3 + b], [-5.3, 4.3]].forEach(function (c, j) { hShade.geometry.attributes.position.setXYZ(j, c[0], 0.03, c[1]); }); hShade.geometry.attributes.position.needsUpdate = true; }
+}
+
+// DAY / NIGHT: nothing is rebuilt, we just hand the shaders different numbers
+function setTime(day) {
+  U.uDay.value = day ? 1 : 0; U.uLI.value = day ? 0 : 1; U.uFogK.value = day ? 0.00006 : 0.00036;
+  if (day) { U.uFog.value.setRGB(0.88, 0.87, 0.79); U.uLo.value.set(0.49, 0.48, 0.47); U.uHi.value.set(0.56, 0.62, 0.68); U.uSun.value.set(0.66, 0.56, 0.40); U.uSunD.value.set(0.4467, 0.7445, 0.4963); }
+  else { U.uFog.value.setRGB(0.085, 0.108, 0.130); U.uLo.value.set(0.105, 0.115, 0.135); U.uHi.value.set(0.27, 0.32, 0.38); U.uSun.value.set(0.20, 0.25, 0.32); U.uSunD.value.set(-0.48, 0.62, -0.62); }
+  if (day) { U.uSkyT.value.set(0.36, 0.56, 0.66); U.uGnd.value.set(0.40, 0.42, 0.26); } else { U.uSkyT.value.set(0.05, 0.07, 0.10); U.uGnd.value.set(0.03, 0.045, 0.03); }
+  dm.material.color.setHex(day ? 0xf2eee4 : 0x8f8a7c);        // dials dim at night
+  groundMesh.material.uniforms.uTex.value = groundTex[day ? 1 : 0]; clouds.visible = day; rain.visible = !day; if (day) { bolt.visible = false; U.uFlash.value = 0; }
+}
+
+// Rain: 260 streaks moved entirely on the GPU. JavaScript only sends it the time.
+var rain = (function () {
+  var N = 260, p = [], e = [], i; for (i = 0; i < N; i++) { var x = srnd(0, 34), y = srnd(0, 26), z = srnd(0, 34); p.push(x, y, z, x, y, z); e.push(0, 1); }
+  var g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('aE', new THREE.Float32BufferAttribute(e, 1));
+  var m = new THREE.LineSegments(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uTime: U.uTime, uRig: U.uRig, uLP: U.uLP, uLD: U.uLD },
+    vertexShader: 'attribute float aE; uniform float uTime; uniform vec3 uRig; uniform vec3 uLP; uniform vec3 uLD; varying float vA; void main(){ vec3 p = position;' +
+      'p.xz = mod(p.xz - uRig.xz, 34.0) - 17.0 + uRig.xz; p.y = mod(p.y - uTime*19.0, 26.0); p.y += aE*0.75; p.x += aE*0.10;' +
+      'float near = length(p.xz - uRig.xz); vA = near < 3.4 ? 0.0 : 0.10 + 0.34*smoothstep(0.90,0.96,dot(normalize(p-uLP), uLD));' +
+      'gl_Position = projectionMatrix*viewMatrix*vec4(p,1.0); }',
+    fragmentShader: 'varying float vA; void main(){ gl_FragColor = vec4(0.62,0.70,0.80,vA); }' }));
+  m.frustumCulled = false; m.renderOrder = 21; scene.add(m); return m;
+})();
+
+// Lightning: one soft glow that fades out, far away. No strobing.
+var bolt = (function () { var g = new Geo(), x = 0, y = 46, a = [0, 46, 0]; while (y > 6) { var b = [x += srnd(-3.2, 3.2), y -= srnd(3, 6), 0]; g.beam(a, b, 0.32, 0.32, { c: [0.85, 0.92, 1], glow: 1 }); if (srnd(0, 1) < 0.35) g.beam(b, [x + srnd(-6, 6), y - 4, 0], 0.16, 0.16, { c: [0.7, 0.8, 1], glow: 1 }); a = b; }
+  var m = new THREE.Mesh(g.build(), worldMat(atlas)); m.visible = false; m.frustumCulled = false; m.renderOrder = 7; scene.add(m); return m; })();
+var storm = { next: 7, t: 9 };
+function updateStorm(dt) {
+  U.uTime.value = (U.uTime.value + dt) % 26000; U.uRig.value.copy(rig.position); clouds.rotation.y += dt * 0.004; if (settings.day) return; storm.t += dt; storm.next -= dt;
+  if (storm.next <= 0) { storm.next = rnd(13, 26); storm.t = 0; var a = rnd(-0.9, 0.9); bolt.position.set(Math.sin(a) * 100, 0, -Math.cos(a) * 100); bolt.rotation.y = -a; }
+  bolt.visible = storm.t < 0.22; U.uFlash.value = storm.t < 1.2 ? Math.min(1, storm.t * 14) * Math.pow(1 - storm.t / 1.2, 2) * 0.8 : 0;
+}
+
+// =====================================================================
+// 6. DUST + LAMP GLOW (one draw call of soft dots)
+// =====================================================================
+var N_PTS = T.MAX_DUST + 12, pts = { pos: new Float32Array(N_PTS * 3), dat: new Float32Array(N_PTS * 4) };
+var ptGeo = new THREE.BufferGeometry();
+ptGeo.setAttribute('position', new THREE.BufferAttribute(pts.pos, 3).setUsage(THREE.DynamicDrawUsage));
+ptGeo.setAttribute('aD', new THREE.BufferAttribute(pts.dat, 4).setUsage(THREE.DynamicDrawUsage));    // size, alpha, warm, -
+var ptMesh = new THREE.Points(ptGeo, new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, uniforms: { uLP: U.uLP, uLD: U.uLD, uLI: U.uLI, uFog: U.uFog, uH: U.uH, uDay: U.uDay, uLift: U.uLift, uGain: U.uGain, uCS: U.uCS },
+  vertexShader: 'uniform float uH; uniform vec3 uLP; uniform vec3 uLD; uniform float uLI; uniform float uDay; attribute vec4 aD; varying vec4 vC; void main(){' +
+    'vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv;' +
+    'gl_PointSize = aD.y <= 0.0 ? 0.0 : min(aD.x*uH*projectionMatrix[1][1]/max(gl_Position.w,0.1), uH*0.42);' +
+    'vec3 d = normalize(position-uLP); float c = smoothstep(0.88,0.97,dot(d,uLD))*uLI;' +
+    'vec3 dust = vec3(0.085,0.10,0.115) + c*vec3(0.44,0.41,0.35); dust = mix(dust, vec3(0.86,0.80,0.70), uDay);' +
+    'vC = vec4(mix(dust, vec3(1.0,0.72,0.36), aD.z), aD.y * (1.0 - aD.z*uDay)); }',
+  fragmentShader: GRADE + 'varying vec4 vC; void main(){ vec2 p = gl_PointCoord*2.0-1.0; float a = max(1.0-dot(p,p),0.0); gl_FragColor = vec4(grade(vC.rgb), vC.a*a*a); }' }));
+ptMesh.frustumCulled = false; ptMesh.renderOrder = 20; scene.add(ptMesh);
+var dust = [], dustNext = 0;
+for (var di = 0; di < T.MAX_DUST; di++) dust.push({ life: 0, max: 1, p: V(0, -99, 0), v: V(0, 0, 0), s: 1, a: 0 });
+function puff(x, y, z, n, size, spread, up) {
+  for (var i = 0; i < n; i++) {
+    var d = dust[dustNext]; dustNext = (dustNext + 1) % T.MAX_DUST;           // oldest one gets reused
+    d.max = d.life = rnd(1.1, 2.6); d.p.set(x + rnd(-spread, spread), Math.max(0.3, y + rnd(-0.5, 0.5)), z + rnd(-spread, spread));
+    d.v.set(rnd(-1.6, 1.6), rnd(0.1, up || 1), rnd(-1.6, 1.6)); d.s = size * rnd(0.7, 1.3); d.a = rnd(0.22, 0.42);
+  }
+}
+var dustLive = true;
+function updateDust(dt) {
+  var any = false;
+  for (var i = 0; i < T.MAX_DUST; i++) {
+    var d = dust[i], j = i * 4;
+    if (d.life <= 0) { pts.dat[j + 1] = 0; continue; }
+    any = true; d.life -= dt; var k = clamp(1 - d.life / d.max, 0, 1);
+    d.v.multiplyScalar(Math.exp(-dt * 1.4)); d.p.addScaledVector(d.v, dt);
+    pts.pos[i * 3] = d.p.x; pts.pos[i * 3 + 1] = d.p.y; pts.pos[i * 3 + 2] = d.p.z;
+    pts.dat[j] = d.s * (0.5 + k * 1.3); pts.dat[j + 1] = d.a * Math.min(1, k * 8) * (1 - k);
+  }
+  if (any || dustLive) { ptGeo.attributes.position.needsUpdate = true; ptGeo.attributes.aD.needsUpdate = true; }
+  dustLive = any;
+}
+
+// =====================================================================
+// 7. THE HOUSE
+// Built from chunk TYPES (each a Pool). A chunk is either standing, moving, or gone.
+// =====================================================================
+var INNER = [0.68, 0.76, 0.68], TRIM = [0.29, 0.38, 0.33], TIMBER = [0.66, 0.50, 0.35];
+// Every wall chunk is a stack of brick courses, and every second course pokes out sideways.
+// Neighbours slot together perfectly, but punch one out and you're left with a jagged
+// stepped hole, like real brickwork. Same number of chunks, way better looking damage.
+var COURSE = 0.35, TOOTH = 0.13;
+function bricks(g, x0, x1, y0, n, row, toothL, toothR) {
+  for (var i = 0; i < n; i++) {
+    var off = (row + i) % 2 ? TOOTH : -TOOTH, a = x0 + (toothL ? off : 0), b = x1 + (toothR ? off : 0), v = ((row + i) % 4) / 4, uv = [clamp((a + 1.13) / 2.26, 0, 1), v, clamp((b + 1.13) / 2.26, 0, 1), v + 0.25];
+    g.box((a + b) / 2, y0 + (i + 0.5) * COURSE, 0, b - a, COURSE, 0.3, { c: [1, 1, 1], face: { 0: { q: Q_BOARD, tint: 1, uv: uv }, 1: { c: INNER, q: Q_BOARD, uv: uv }, 2: { c: [0.8, 0.8, 0.8], tint: 1 }, 3: { c: [0.8, 0.8, 0.8], tint: 1 }, 4: { c: [0.9, 0.9, 0.9], tint: 1 }, 5: { c: [0.6, 0.6, 0.6], tint: 1 } } });
+  }
+}
+function windowGeo(lit) {
+  var g = new Geo(); bricks(g, -1, 1, -1.4, 2, 0, true, true); bricks(g, -1, 1, 0.7, 2, 6, true, true); bricks(g, -1, -0.62, -0.7, 4, 2, true, false); bricks(g, 0.62, 1, -0.7, 4, 2, false, true);
+  g.box(0, 0, 0, 1.24, 1.4, 0.06, lit ? { c: [1.0, 0.70, 0.34], glow: 1 } : { c: [0.12, 0.17, 0.22], glow: -1 });
+  g.box(0, 0, 0.07, 0.1, 1.4, 0.1, { c: TRIM }).box(0, 0, 0.07, 1.24, 0.1, 0.1, { c: TRIM }).box(0, -0.74, 0.2, 1.5, 0.16, 0.26, { c: TRIM }).box(0, 0.76, 0.16, 1.5, 0.18, 0.12, { c: TRIM });
+  return g.build();
+}
+function gableGeo(h0, h1) {      // wall with a sloped top, for the triangle under the roof
+  var g = new Geo(), z = 0.15, a = [-1, 0], b = [1, 0], c = [1, h1], d = [-1, h0], o = { c: [1, 1, 1], q: Q_BOARD, tint: 1 };
+  function P(p, zz) { return [p[0], p[1] - 0.55, zz]; }
+  var pts = h0 > 0.01 ? [a, b, c, d] : [a, b, c];
+  g.tri(pts.map(function (p) { return P(p, z); }), o); g.tri(pts.slice().reverse().map(function (p) { return P(p, -z); }), o);
+  g.tri([P(b, z), P(b, -z), P(c, -z), P(c, z)], { c: TIMBER }); g.tri([P(c, z), P(c, -z), P(d, -z), P(d, z)], { c: TIMBER });
+  return g.build();
+}
+var RISE = 2.3, HALF = 4, OVER = 0.5, SLOPE = Math.atan2(RISE, HALF), PANEL = (HALF + OVER) / 3 / Math.cos(SLOPE);
+var TYPES = {
+  wall:  { h: [1, 0.7, 0.15], max: 90, geo: function () { var g = new Geo(); bricks(g, -1, 1, -0.7, 4, 0, true, true); return g.build(); } },
+  win:   { h: [1, 1.4, 0.16], max: 20, geo: function () { return windowGeo(false); } },
+  winlit:{ h: [1, 1.4, 0.16], max: 20, geo: function () { return windowGeo(true); } },
+  door:  { h: [1, 1.4, 0.16], max: 4, geo: function () {
+      var g = new Geo(); bricks(g, -1, 1, 0.7, 2, 6, true, true); bricks(g, -1, -0.52, -1.4, 6, 0, true, false); bricks(g, 0.52, 1, -1.4, 6, 0, false, true);
+      g.box(0, -0.35, 0.02, 1.04, 2.1, 0.16, { c: [0.68, 0.27, 0.20] }).box(0, 0.05, 0.12, 0.7, 0.7, 0.06, { c: [0.58, 0.22, 0.16] }).box(0, -0.85, 0.12, 0.7, 0.7, 0.06, { c: [0.58, 0.22, 0.16] }).box(0.38, -0.4, 0.15, 0.12, 0.12, 0.12, { c: [0.80, 0.70, 0.45] });
+      g.box(0, 0.78, 0.18, 1.36, 0.18, 0.12, { c: TRIM }); return g.build(); } },
+  inner: { h: [1, 0.7, 0.07], max: 24, geo: function () { return new Geo().box(0, 0, 0, 2, 1.4, 0.14, { c: INNER }).build(); } },
+  floor: { h: [1, 0.12, 1], max: 24, geo: function () { return new Geo().box(0, 0, 0, 2, 0.26, 2, { c: TIMBER, q: Q_WOOD }).build(); } },
+  gabA:  { h: [1, 0.55, 0.12], max: 4, geo: function () { return gableGeo(0, RISE / 2); } },
+  gabB:  { h: [1, 0.9, 0.12], max: 4, geo: function () { return gableGeo(RISE / 2, RISE); } },
+  gabC:  { h: [1, 0.55, 0.12], max: 4, geo: function () { return gableGeo(RISE / 2, 0.0101); } },
+  gabD:  { h: [1, 0.9, 0.12], max: 4, geo: function () { return gableGeo(RISE, RISE / 2); } },
+  roof:  { h: [1.08, 0.07, PANEL / 2], max: 34, geo: function () {
+      var g = new Geo(), i;      // three chunky overlapping slabs instead of one flat sheet
+      for (i = 0; i < 3; i++) g.box(0, 0.02 + (i === 1 ? 0.0 : 0), (1 - i) * PANEL / 3, 2.16, 0.2, PANEL / 3, { c: i % 2 ? [0.86, 0.86, 0.86] : [1, 1, 1], tint: 1, q: Q_IRON, face: { 5: { c: TIMBER } } });
+      for (i = 0; i < 3; i++) for (var j = 0; j < 4; j++) g.box(-0.81 + j * 0.54, 0.15, (1 - i) * PANEL / 3 + 0.08, 0.46, 0.09, PANEL / 3 - 0.18, { c: (i + j) % 2 ? [1.08, 1.08, 1.08] : [0.9, 0.9, 0.9], tint: 1, q: Q_IRON, skip: [1, 5] });
+      return g.build(); } },
+  bed:   { h: [0.8, 0.4, 1.05], max: 4, geo: function () { return new Geo().box(0, -0.2, 0, 1.6, 0.35, 2.1, { c: [0.4, 0.28, 0.2] }).box(0, 0.08, 0.2, 1.5, 0.25, 1.6, { c: [0.42, 0.51, 0.54] })
+      .box(0, 0.1, -0.8, 1.3, 0.22, 0.4, { c: [0.9, 0.88, 0.82] }).box(0, 0.2, -1.05, 1.6, 0.8, 0.1, { c: [0.4, 0.28, 0.2] }).build(); } },
+  sofa:  { h: [1.2, 0.6, 0.6], max: 6, geo: function () { var R1 = [0.66, 0.29, 0.22], R2 = [0.50, 0.21, 0.17]; return new Geo().box(0, -0.25, 0, 2.4, 0.6, 1.2, { c: R2, m: LEATHER }).box(0, 0.12, 0.12, 1.7, 0.24, 0.96, { c: R1, m: LEATHER }).box(0, 0.35, -0.42, 2.4, 0.9, 0.36, { c: R1, m: LEATHER })
+      .box(-1.02, 0.12, 0.06, 0.36, 0.56, 1.1, { c: R1, m: LEATHER }).box(1.02, 0.12, 0.06, 0.36, 0.56, 1.1, { c: R1, m: LEATHER }).build(); } },
+  table: { h: [0.7, 0.4, 0.45], max: 6, geo: function () { return new Geo().box(0, 0.33, 0, 1.4, 0.08, 0.9, { c: TIMBER, q: Q_WOOD }).box(-0.55, -0.05, 0, 0.1, 0.7, 0.7, { c: TIMBER }).box(0.55, -0.05, 0, 0.1, 0.7, 0.7, { c: TIMBER }).build(); } }
+};
+Object.keys(TYPES).forEach(function (k) { TYPES[k].pool = new Pool(TYPES[k].geo(), TYPES[k].max, true); });
+
+function makeHouse(ox, oz, yaw, paint, roofPaint) {
+  var H = { x: ox, z: oz, r: 8.5, chunks: [], total: 0, standing: 0, groundWalls: 0, dirty: false, power: 1, flicker: 0, hits: 0 };
+  var baseQ = new THREE.Quaternion().setFromAxisAngle(UP, yaw), byKey = {}, q2 = new THREE.Quaternion();
+  function add(type, key, x, y, z, ry, o) {
+    o = o || {}; var ty = TYPES[type], c = { type: type, pool: ty.pool, i: ty.pool.used++, h: ty.h, house: H,
+      home: V(x, y, z).applyQuaternion(baseQ).add(V(ox, 0, oz)), homeQ: baseQ.clone().multiply(q2.setFromEuler(new THREE.Euler(o.rx || 0, ry || 0, 0, 'YXZ'))),
+      p: V(0, 0, 0), q: new THREE.Quaternion(), iq: new THREE.Quaternion(), v: V(0, 0, 0), w: V(0, 0, 0), s: 1,
+      below: [], above: [], side: [], load: 0, cap: 99, age: 0, off: V(0, 0, 0), q0: new THREE.Quaternion(), brick: /wall|win|door|inner|gab/.test(type), ground: !!o.ground, state: 0, hp: 1, cost: 0, limit: type === 'roof' || type === 'floor' ? T.HOLD_LIMIT : T.WALL_LIMIT, wait: 0, still: 0, restOn: null, blocks: !o.soft,
+      paint: type === 'roof' ? roofPaint : paint };
+    H.chunks.push(c); (Array.isArray(key) ? key : [key]).forEach(function (k) { byKey[k] = c; }); return c;
+  }
+  var K = function (k) { return byKey[k]; };
+  function link(a, b) { if (a && b && a !== b && a.side.indexOf(b) < 0) { a.side.push(b); b.side.push(a); } }
+  function sits(a, b) { if (a && b && a !== b && a.below.indexOf(b) < 0) a.below.push(b); }
+
+  // The outside walls are a loop of 18 slots, 2 m each
+  var ring = [], i, j, st, r;
+  for (i = 0; i < 5; i++) ring.push([-4 + i * 2, 4, 0]);
+  for (i = 0; i < 4; i++) ring.push([5, 3 - i * 2, Math.PI / 2]);
+  for (i = 0; i < 5; i++) ring.push([4 - i * 2, -4, Math.PI]);
+  for (i = 0; i < 4; i++) ring.push([-5, -3 + i * 2, -Math.PI / 2]);
+  var LAY = [ { 0: 'winlit', 1: 'win', 2: 'door', 4: 'winlit', 6: 'win', 10: 'win', 12: 'winlit', 15: 'win' },
+              { 0: 'win', 2: 'winlit', 4: 'win', 6: 'winlit', 9: 'win', 11: 'win', 13: 'winlit', 15: 'win' } ];
+  for (st = 0; st < 2; st++) for (i = 0; i < 18; i++) {
+    var y0 = st * 2.8 + 0.3, R = ring[i], t = LAY[st][i], k0 = 'w' + i + '_' + (st * 2), k1 = 'w' + i + '_' + (st * 2 + 1);
+    if (t) add(t, [k0, k1], R[0], y0 + 1.4, R[1], R[2], { ground: st === 0 });
+    else { add('wall', k0, R[0], y0 + 0.7, R[1], R[2], { ground: st === 0 }); add('wall', k1, R[0], y0 + 2.1, R[1], R[2]); }
+  }
+  for (i = 0; i < 18; i++) for (r = 0; r < 4; r++) { link(K('w' + i + '_' + r), K('w' + (i + 1) % 18 + '_' + r)); if (r) sits(K('w' + i + '_' + r), K('w' + i + '_' + (r - 1))); }
+  // a wall through the middle, both storeys, with doorway gaps
+  for (r = 0; r < 4; r++) for (j = 0; j < 4; j++) {
+    if (j === (r < 2 ? 1 : 2)) continue;
+    add('inner', 'n' + j + '_' + r, 1, 0.3 + 0.7 + r * 1.4, 3 - j * 2, Math.PI / 2, { ground: r === 0 });
+  }
+  for (r = 0; r < 4; r++) for (j = 0; j < 4; j++) { link(K('n' + j + '_' + r), K('n' + (j + 1) + '_' + r)); if (r) sits(K('n' + j + '_' + r), K('n' + j + '_' + (r - 1))); }
+  link(K('n0_0'), K('w3_0'));
+  // upstairs floor
+  for (i = 0; i < 5; i++) for (j = 0; j < 4; j++) add('floor', 'f' + i + '_' + j, -4 + i * 2, 3.1, 3 - j * 2, 0);
+  for (i = 0; i < 5; i++) for (j = 0; j < 4; j++) {
+    var f = K('f' + i + '_' + j); link(f, K('f' + (i + 1) + '_' + j)); link(f, K('f' + i + '_' + (j + 1)));
+    if (j === 0) sits(f, K('w' + i + '_1')); if (j === 3) sits(f, K('w' + (13 - i) + '_1'));
+    if (i === 4) sits(f, K('w' + (5 + j) + '_1')); if (i === 0) sits(f, K('w' + (17 - j) + '_1'));
+    if (i === 2 || i === 3) sits(f, K('n' + j + '_1'));
+    if (i === 2) sits(K('n' + j + '_2'), f);
+  }
+  // triangles at each end, then the roof
+  var top = 5.9, G = ['gabA', 'gabB', 'gabD', 'gabC'];
+  for (i = 0; i < 4; i++) {
+    sits(add(G[i], 'gr' + i, 5, top + 0.55, 3 - i * 2, Math.PI / 2), K('w' + (5 + i) + '_3'));
+    sits(add(G[i], 'gl' + i, -5, top + 0.55, -3 + i * 2, -Math.PI / 2), K('w' + (14 + i) + '_3'));
+  }
+  for (i = 0; i < 3; i++) { link(K('gr' + i), K('gr' + (i + 1))); link(K('gl' + i), K('gl' + (i + 1))); }
+  for (i = 0; i < 5; i++) for (var sd = 0; sd < 2; sd++) for (r = 0; r < 3; r++) {
+    var sg = sd ? -1 : 1, out = HALF + OVER - (r + 0.5) * (HALF + OVER) / 3, yy = top + (HALF - out) / HALF * RISE + 0.1;
+    var rf = add('roof', 'r' + i + '_' + sd + '_' + r, (-4 + i * 2) * 1.08, yy, sg * out, 0, { rx: sg * SLOPE });
+    if (r === 0) sits(rf, K('w' + (sd ? 13 - i : i) + '_3'));
+    if (i === 4) sits(rf, K('gr' + clamp(sd ? r === 2 ? 2 : 3 : r === 2 ? 1 : 0, 0, 3)));
+    if (i === 0) sits(rf, K('gl' + clamp(sd ? r === 2 ? 1 : 0 : r === 2 ? 2 : 3, 0, 3)));
+    if (r) { sits(rf, K('r' + i + '_' + sd + '_' + (r - 1))); link(rf, K('r' + i + '_' + sd + '_' + (r - 1))); }      // each roof panel leans on the one below it
+    if (i) link(rf, K('r' + (i - 1) + '_' + sd + '_' + r));
+    if (sd && r === 2) link(rf, K('r' + i + '_0_2'));
+  }
+  // furniture, so there's something in there when you rip the lid off
+  sits(add('bed', 'b1', -3.6, 3.65, -2.6, 0, { soft: 1 }), K('f0_3')); sits(add('bed', 'b2', 3.4, 3.65, 2.3, Math.PI, { soft: 1 }), K('f4_0'));
+  sits(add('table', 't1', -1.6, 3.65, 2.8, 0, { soft: 1 }), K('f1_0')); add('sofa', 's1', -2.6, 0.85, -3.0, 0, { ground: 1, soft: 1 });
+  sits(add('sofa', 's2', -1.2, 3.78, -2.9, 0, { soft: 1 }), K('f1_3')); sits(add('sofa', 's3', 3.2, 3.78, -2.9, 0, { soft: 1 }), K('f4_3'));
+  add('table', 't2', -2.4, 0.7, -0.6, 0.3, { ground: 1, soft: 1 }); add('table', 't3', 3.2, 0.7, -1.6, 1.5, { ground: 1, soft: 1 });
+
+  H.chunks.forEach(function (c) { if (c.ground && c.blocks) H.groundWalls++; });
+  H.chunks.forEach(function (c) { c.below.forEach(function (b) { b.above.push(c); }); });
+  H.total = H.chunks.length;
+  traceSupport(H); H.chunks.forEach(function (c) { c.cap = Math.max(c.load * T.TOUGH, 5); });      // measure the healthy house once, so we know what "too much" is
+  H.over = []; return H;
+}
+function resetHouse(H) {
+  H.chunks.forEach(function (c) {
+    c.state = 0; c.hp = 1; c.s = 1; c.wait = 0; c.age = 0; c.restOn = null; c.p.copy(c.home); c.q.copy(c.homeQ); c.iq.copy(c.q).conjugate(); c.v.set(0, 0, 0);
+    c.pool.set(c.i, c.p, c.q, ONE); c.pool.paint(c.i, c.paint[0], c.paint[1], c.paint[2]);
+  });
+  H.standing = H.total; H.power = 1; H.flicker = 0; H.hits = 0; H.dirty = false; H.falling = false;
+  moving.length = 0; slabs.length = 0; H.over = []; heap.fill(0);
+}
+// concrete base (never breaks) and doorstep
+var fixed = new THREE.Mesh(new Geo().box(0, 0.12, 0, 10.4, 0.36, 8.4, { c: [0.5, 0.49, 0.47], q: Q_METAL }).box(-1 + 1, 0.1, 4.7, 2, 0.2, 1, { c: [0.55, 0.53, 0.5] }).build(), worldMat(atlas));
+scene.add(fixed);
+
+// --- things on the ground that just get flattened. They make you feel BIG. ---
+var props = [], PROP = {
+  fence: { r: 1.0, h: [1, 0.6, 0.1], pool: new Pool(function () { var g = new Geo(); for (var i = 0; i < 6; i++) g.box(-0.83 + i * 0.333, 0.55, 0, 0.2, 1.1, 0.05, { c: [0.90, 0.86, 0.76] });
+    return g.box(0, 0.3, -0.05, 2, 0.1, 0.06, { c: [0.80, 0.75, 0.64] }).box(0, 0.85, -0.05, 2, 0.1, 0.06, { c: [0.80, 0.75, 0.64] }).build(); }(), 46, false) },
+  car: { r: 2.0, h: [0.95, 0.75, 2.1], pool: new Pool(function () { var g = new Geo(), c = [0.42, 0.56, 0.54], w = [0.06, 0.06, 0.07];
+    g.box(0, 0.62, 0, 1.75, 0.55, 4.2, { c: c, m: [0.24, 0] }).box(0, 1.1, 0.25, 1.5, 0.5, 2.1, { c: [0.10, 0.13, 0.16], glow: -1 }).box(0, 1.38, 0.25, 1.42, 0.07, 1.9, { c: c, m: [0.24, 0] });
+    [[-0.8, -1.3], [0.8, -1.3], [-0.8, 1.3], [0.8, 1.3]].forEach(function (p) { g.box(p[0], 0.33, p[1], 0.24, 0.62, 0.62, { c: w }); });
+    g.box(-0.6, 0.68, -2.11, 0.34, 0.16, 0.04, { c: [0.8, 0.8, 0.7] }).box(0.6, 0.68, -2.11, 0.34, 0.16, 0.04, { c: [0.8, 0.8, 0.7] });
+    return g.box(-0.62, 0.72, 2.11, 0.3, 0.14, 0.04, { c: [0.6, 0.08, 0.06] }).box(0.62, 0.72, 2.11, 0.3, 0.14, 0.04, { c: [0.6, 0.08, 0.06] }).build(); }(), 2, false) },
+  bin: { r: 0.4, h: [0.3, 0.55, 0.3], pool: new Pool(new Geo().box(0, 0.5, 0, 0.55, 0.9, 0.6, { c: [0.30, 0.37, 0.31] }).box(0, 0.98, 0, 0.62, 0.1, 0.68, { c: [0.60, 0.29, 0.22] }).build(), 3, false) },
+  lamp: { r: 0.5, h: [0.2, 2.5, 0.2], tip: true, pool: new Pool(new Geo().box(0, 0.25, 0, 0.6, 0.5, 0.6, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] }).box(0, 2.3, 0, 0.2, 4, 0.2, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] }).box(0, 4.35, 0, 0.62, 0.12, 0.62, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] })
+    .box(0, 4.75, 0, 0.5, 0.7, 0.5, { c: [1, 0.86, 0.6], glow: 1 }).box(0, 5.18, 0, 0.74, 0.18, 0.74, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] }).box(0, 5.35, 0, 0.36, 0.2, 0.36, { c: [0.22, 0.27, 0.25], m: [0.38, 0.3] }).build(), 10, false) },
+  tree: { r: 0.9, h: [0.5, 3, 0.5], tip: true, pool: new Pool((function () { var g = new Geo();
+    g.box(0, 1.6, 0, 0.75, 3.2, 0.75, { c: [0.40, 0.31, 0.25] }).beam([0, 2.6, 0], [1.3, 4.4, 0.3], 0.42, 0.42, { c: [0.40, 0.31, 0.25] }).beam([0, 2.6, 0], [-1.2, 4.5, -0.3], 0.42, 0.42, { c: [0.40, 0.31, 0.25] });
+    [[0, 6.6, 0, 2.5], [1.9, 5.3, 0.5, 1.8], [-1.9, 5.4, -0.5, 1.9], [0.2, 5.2, 1.7, 1.6]].forEach(function (b) { g.blob(b[0], b[1], b[2], b[3], b[3] * 0.85, b[3], [0.66, 0.72, 0.80], [1.08, 1.05, 0.95], { tint: 1 }); }); return g.build(); })(), 10, true) }
+};
+function addProp(kind, x, z, yaw) {
+  var P = PROP[kind], p = { kind: kind, P: P, i: P.pool.used++, x: x, z: z, yaw: yaw || 0, down: 0, t: 0, dir: V(1, 0, 0), halo: -1 };
+  props.push(p); return p;
+}
+var TREES = [[-12, 3, 0], [13, 0, 1], [-10.5, -10, 2], [11, -12, 0], [-24, 7, 1], [24, 4, 0], [-22, 27, 2], [20, 28, 0], [3, -15, 0], [-32, -8, 0]], LEAF = [[0.47, 0.57, 0.27], [0.76, 0.43, 0.22], [0.35, 0.49, 0.30]];
+TREES.forEach(function (t, i) { var p = addProp('tree', t[0], t[1], i * 1.7); PROP.tree.pool.paint(p.i, LEAF[t[2]][0], LEAF[t[2]][1], LEAF[t[2]][2]); });
+LAMPS.forEach(function (l, i) { var p = addProp('lamp', l[0], l[1], l[2]); p.halo = T.MAX_DUST + i; });
+(function () { var i;
+  for (i = -8; i < 8; i++) { var x = i * 2 + 1; if (x > 6 && x < 10.5 || x === -1) continue; addProp('fence', x, 10.4, 0); }
+  for (i = 0; i < 10; i++) { addProp('fence', -16, 9.4 - i * 2, Math.PI / 2); addProp('fence', 16, 9.4 - i * 2, Math.PI / 2); }
+  addProp('car', 8.3, 4.6, 0.04); addProp('car', -11, 14.6, Math.PI / 2 + 0.03);
+  addProp('bin', 5.9, 9.4, 0.2); addProp('bin', 5.2, 9.5, -0.1);
+})();
+var tq = new THREE.Quaternion(), tq2 = new THREE.Quaternion(), tv = V(0,0,0), tv2 = V(0,0,0), tv3 = V(0,0,0), tv4 = V(0,0,0);
+function drawProp(p) {
+  tq.setFromAxisAngle(UP, p.yaw); tv.set(p.x, 0, p.z); tv2.set(1, 1, 1);
+  if (p.down) {
+    var k = clamp(p.t / (p.P.tip ? 0.9 : 0.14), 0, 1); k = p.P.tip ? k * k : k;
+    if (p.P.tip) { tv3.set(p.dir.z, 0, -p.dir.x); tq2.setFromAxisAngle(tv3, k * 1.5); tq.premultiply(tq2); tv.y = k * 0.1; }
+    else tv2.set(1 + k * 0.18, 1 - k * 0.8, 1 + k * 0.1);
+  }
+  p.P.pool.set(p.i, tv, tq, tv2);
+  if (p.halo >= 0) { var a = p.halo, l = tv3.set(0, 4.75, 0).applyQuaternion(tq);
+    pts.pos[a * 3] = p.x + l.x; pts.pos[a * 3 + 1] = l.y; pts.pos[a * 3 + 2] = p.z + l.z; pts.dat[a * 4] = 5.5; pts.dat[a * 4 + 1] = p.down ? 0 : 0.6; pts.dat[a * 4 + 2] = 1; dustLive = true; }
+}
+function flatten(p, dx, dz) {
+  if (p.down) return; p.down = 1; p.t = 0; var l = Math.sqrt(dx * dx + dz * dz) || 1; p.dir.set(dx / l, 0, dz / l);
+  puff(p.x, 0.4, p.z, p.kind === 'car' || p.kind === 'tree' ? 6 : 2, 1.4, 0.8); kick(p.kind === 'car' ? 0.5 : 0.12);
+  if (p.kind !== 'car') for (var i = 0; i < 3; i++) chip(tv.set(p.x, 0.8, p.z), 0.7, 0.68, 0.6, 2);
+}
+function resetProps() { props.forEach(function (p) { p.down = 0; p.t = 0; drawProp(p); }); }
+
+// =====================================================================
+// 8. DESTRUCTION
+// =====================================================================
+var moving = [], slabs = [];      // single loose chunks / whole sections falling as one piece
+var chipPool = new Pool(new Geo().box(0, 0, 0, 0.52, 0.26, 0.3, { c: [1, 1, 1], tint: 1 }).build(), T.MAX_CHIPS, true), chips = [], chipNext = 0;
+for (var ci = 0; ci < T.MAX_CHIPS; ci++) chips.push({ on: false, p: V(0,0,0), v: V(0,0,0), q: new THREE.Quaternion(), w: V(0,0,0), t: 0, s: 1 });
+function chip(at, r, g, b, speed) {
+  var c = chips[chipNext], i = chipNext; chipNext = (chipNext + 1) % T.MAX_CHIPS;
+  c.on = true; c.flat = false; c.t = rnd(2.8, 6); c.p.copy(at).add(tv4.set(rnd(-0.8, 0.8), rnd(-0.5, 0.5), rnd(-0.8, 0.8)));
+  c.v.set(rnd(-1, 1), rnd(0.2, 1.5), rnd(-1, 1)).multiplyScalar(speed); c.w.set(rnd(-7, 7), rnd(-7, 7), rnd(-7, 7));
+  c.q.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1), 1).normalize(); c.s = rnd(0.45, 1.5); chipPool.paint(i, r, g, b); return c;
+}
+// Rubble piles: flat, never move, oldest gets reused
+var pilePool = new Pool(function () {
+  var g = new Geo(), i; seed = 99;
+  for (i = 0; i < 13; i++) { var a = srnd(0, 6.28), r = srnd(0, 1.15), s = srnd(0.6, 1.3);
+    g.at(Math.cos(a) * r, 0.05 + (1.2 - r) * 0.24, Math.sin(a) * r, srnd(-0.35, 0.35), srnd(0, 6.28), srnd(-0.35, 0.35));
+    var k = i % 4; g.box(0, 0, 0, s * 0.8, 0.26, s * srnd(0.35, 0.6), k === 0 ? { c: [0.5, 0.42, 0.32], q: Q_WOOD } : k === 1 ? { c: [0.9, 0.9, 0.88], tint: 1, q: Q_BOARD } : k === 2 ? { c: [0.4, 0.36, 0.32] } : { c: [0.62, 0.58, 0.52] }); }
+  return g.build(); }(), T.MAX_PILES, true), piles = [], pileNext = 0;
+// HEAP: a grid of 1 m squares that remembers how deep the rubble is. Things land ON the rubble, and
+// when a square gets too tall it spills into its lowest neighbour, like tipping out a bucket of gravel.
+var HN = 34, heap = new Float32Array(HN * HN);
+function cell(x, z) { return clamp(Math.floor(z + HN / 2), 1, HN - 2) * HN + clamp(Math.floor(x + HN / 2), 1, HN - 2); }
+function slabBase(x, z) { return Math.abs(x) < 5.2 && Math.abs(z) < 4.2 ? 0.3 : 0; }
+function groundAt(x, z) { return slabBase(x, z) + heap[cell(x, z)]; }
+function addHeap(x, z, amt) {
+  var i = cell(x, z); heap[i] += amt;
+  for (var n = 0; n < 4; n++) { var lo = i, N = [i - 1, i + 1, i - HN, i + HN]; for (var k = 0; k < 4; k++) if (heap[N[k]] < heap[lo]) lo = N[k]; var d = heap[i] - heap[lo]; if (lo === i || d < 0.45) break; heap[lo] += d * 0.5; heap[i] -= d * 0.5; i = lo; }
+  if (heap[i] > 1.9) heap[i] = 1.9;
+}
+function addPile(x, z, paint) {
+  addHeap(x, z, 0.34);
+  for (var i = 0; i < piles.length; i++) { var p = piles[i], dx = p.x - x, dz = p.z - z; if (dx * dx + dz * dz < 1.5) { p.goal = Math.min(p.goal + 0.1, 1.5); return; } }
+  var slot = piles.length < T.MAX_PILES ? piles.length : pileNext++ % T.MAX_PILES;
+  piles[slot] = { x: x, z: z, s: 0.05, h: 0, goal: rnd(0.75, 1.0), yaw: rnd(0, 6.28) }; pilePool.paint(slot, paint[0], paint[1], paint[2]);
+}
+function clearRubble() {
+  piles.length = 0; pileNext = 0; var i; for (i = 0; i < T.MAX_PILES; i++) pilePool.mat(i, HIDE);
+  for (i = 0; i < T.MAX_CHIPS; i++) { chips[i].on = false; chipPool.mat(i, HIDE); }
+}
+
+// Knock a chunk loose. Works on standing chunks (state 0) and on ones in a falling section (state 4).
+function breakChunk(c, vel, force) {
+  if (c.state !== 0 && c.state !== 4) return;
+  if (c.state === 0) { c.house.standing--; c.house.dirty = true; }
+  if (c.brick && Math.random() < (force > 3 ? 0.55 : 0.2)) { shatter(c, vel, force); return; }      // brickwork often just bursts
+  c.state = 1; c.still = 0; c.restOn = null; c.age = 0;
+  c.v.copy(vel).multiplyScalar(rnd(0.5, 0.85)); c.v.x += rnd(-0.8, 0.8); c.v.y += rnd(0, 1.2); c.v.z += rnd(-0.8, 0.8);
+  if (c.v.length() > 15) c.v.setLength(15);
+  var sp = Math.min(4, 0.6 + force * 0.25); c.w.set(rnd(-sp, sp), rnd(-sp, sp) * 0.5, rnd(-sp, sp));
+  c.s = rnd(0.75, 0.96); bits(c, vel, force > 1 ? 3 : 1, 1.5 + force * 0.25); puff(c.p.x, c.p.y, c.p.z, force > 1 ? 2 : 1, 1.7, 0.6);
+  if (moving.length >= T.MAX_MOVING) finish(c); else moving.push(c);
+}
+function bits(c, vel, n, speed) {        // bricks fly off from random spots across the chunk, not all from the middle
+  for (var i = 0; i < n; i++) { var k = !c.brick && Math.random() < 0.4, p = c.paint; tv3.set(rnd(-1, 1) * c.h[0], rnd(-1, 1) * c.h[1], rnd(-1, 1) * c.h[2]).applyQuaternion(c.q).add(c.p);
+    var sh = rnd(0.8, 1.02), ch = chip(tv3, k ? 0.6 : p[0] * sh, k ? 0.46 : p[1] * sh, k ? 0.32 : p[2] * sh, speed); ch.p.copy(tv3); ch.v.addScaledVector(vel, rnd(0.25, 0.7)); }
+}
+function shatter(c, vel, force) { bits(c, vel, 6, 1.2 + Math.min(force, 9) * 0.2); puff(c.p.x, c.p.y, c.p.z, 3, 2.1, 0.9); finish(c); }
+function finish(c) {                      // chunk is done: hide it, add it to the rubble
+  c.state = 3; c.pool.mat(c.i, HIDE); addPile(c.p.x, c.p.z, c.paint);
+}
+
+// WHAT'S HOLDING WHAT UP?
+// Start at the chunks on the ground and spread outwards. Going up is free, going sideways costs 1.
+// If a chunk can't be reached within its limit, nothing is holding it.
+// Then walk back down the same routes adding up the WEIGHT. Knock out half the walls and the
+// other half are suddenly carrying double, so they crack, then fail a bit later on their own.
+var order = [], deque = [];
+function traceSupport(H) {
+  var i, j, c, n, C = H.chunks, h = 0; order.length = 0; deque.length = 0;
+  for (i = 0; i < C.length; i++) { c = C[i]; c.cost = 99; c.done = false; c.load = c.blocks ? 1 : 0.3; if (c.state === 0 && c.ground) { c.cost = 0; deque.push(c); } }
+  for (var pass = 0; pass <= T.HOLD_LIMIT; pass++) {            // everything reachable with 0 sideways moves, then 1, then 2
+    for (h = 0; h < deque.length; h++) { c = deque[h]; if (c.done || c.cost !== pass) continue; c.done = true; order.push(c);
+      for (j = 0; j < c.above.length; j++) { n = c.above[j]; if (n.state === 0 && !n.done && n.cost > pass) { n.cost = pass; deque.push(n); } }
+      for (j = 0; j < c.side.length; j++) { n = c.side[j]; if (n.state === 0 && !n.done && n.cost > pass + 1 && pass + 1 <= n.limit) { n.cost = pass + 1; deque.push(n); } } }
+  }
+  for (i = order.length - 1; i >= 0; i--) { c = order[i]; c.done = false; if (c.cost === 0 && c.ground) continue;            // hand my weight to whoever holds me
+    var hold = []; for (j = 0; j < c.below.length; j++) if (c.below[j].state === 0 && c.below[j].done && c.below[j].cost === c.cost) hold.push(c.below[j]);
+    if (!hold.length) for (j = 0; j < c.side.length; j++) if (c.side[j].state === 0 && c.side[j].cost === c.cost - 1) hold.push(c.side[j]);
+    for (j = 0; j < hold.length; j++) hold[j].load += c.load / hold.length; }
+}
+function checkSupport(H) {
+  var i, j, c, C = H.chunks, left = 0; H.dirty = false; traceSupport(H); H.over.length = 0;
+  for (i = 0; i < C.length; i++) { c = C[i]; if (c.state !== 0) continue; if (c.ground && c.blocks) left++; if (c.cost < 99 && c.load > c.cap && c.wait === 0) H.over.push(c); }
+  var doomed = left < H.groundWalls * 0.42;
+  function loose(c) { return c.state === 0 && c.wait === 0 && (c.cost === 99 || (doomed && !c.ground)); }
+  for (i = 0; i < C.length; i++) { if (!loose(C[i])) continue;            // collect everything still joined together: that's one falling section
+    var L = [C[i]], P = V(0, 0, 0), touching = 0; C[i].wait = 1;
+    for (j = 0; j < L.length; j++) [L[j].side, L[j].below, L[j].above].forEach(function (N) { N.forEach(function (n) {
+      if (loose(n)) { n.wait = 1; L.push(n); } else if (n.state === 0 && n.wait === 0) { P.add(n.p); touching++; } }); });
+    slabs.push({ list: L, wait: L.length > 5 ? rnd(0.25, 0.55) : rnd(0.03, 0.25), on: false, com: V(0, 0, 0), q: new THREE.Quaternion(), v: V(0, 0, 0), w: V(0, 0, 0), pivot: touching ? P.divideScalar(touching) : null, hinge: 0, tick: 0 });
+    if (L.length > 5) for (j = 0; j < 4; j++) { c = L[Math.floor(Math.random() * L.length)]; puff(c.p.x, c.p.y - 0.5, c.p.z, 1, 1.2, 0.5, 0.2); }      // dust trickles out just before it goes
+  }
+}
+// FALLING SECTIONS. The whole piece moves as one solid lump. If one edge is still attached it hinges
+// around that edge first (like a wall toppling), then tears off. Whatever touches something breaks off.
+function startSlab(S) {
+  var i, c; S.list = S.list.filter(function (c) { return c.state === 0; }); if (!S.list.length) return false;
+  if (S.list.length < 3) { S.list.forEach(function (c) { c.wait = 0; tv2.set((c.p.x - c.house.x) * 0.1, -0.5, (c.p.z - c.house.z) * 0.1); breakChunk(c, tv2, 0.5); }); return false; }
+  for (i = 0; i < S.list.length; i++) S.com.add(S.list[i].p); S.com.divideScalar(S.list.length);
+  for (i = 0; i < S.list.length; i++) { c = S.list[i]; c.state = 4; c.wait = 0; c.house.standing--; c.house.dirty = true; c.off.copy(c.p).sub(S.com); c.q0.copy(c.q); }
+  S.on = true; S.r = V(0, 0, 0); S.axis = V(0, 0, 0);
+  if (S.pivot) { S.r.copy(S.com).sub(S.pivot); S.axis.set(S.r.z, 0, -S.r.x); var l = S.axis.length(); if (l > 0.35) { S.axis.divideScalar(l); S.hinge = 0.9; S.spin = 0; } }
+  if (!S.hinge) S.w.set(rnd(-0.16, 0.16), 0, rnd(-0.16, 0.16));
+  if (S.list.length > 8) kick(0.5); return true;
+}
+function updateSlabs(dt) {
+  for (var k = slabs.length - 1; k >= 0; k--) {
+    var S = slabs[k], i, j, c, n; if (!S.on) { S.wait -= dt; if (S.wait <= 0 && !startSlab(S)) slabs.splice(k, 1); continue; }
+    if (S.hinge > 0) {                                  // toppling: gravity turns it around the pivot
+      S.hinge -= dt; var rh = Math.sqrt(S.r.x * S.r.x + S.r.z * S.r.z); S.spin += 9.8 * rh / (S.r.lengthSq() + 2.5) * dt; spinQ.setFromAxisAngle(S.axis, S.spin * dt); S.r.applyQuaternion(spinQ); S.q.premultiply(spinQ); S.com.copy(S.pivot).add(S.r);
+      if (S.hinge <= 0 || S.r.y < -rh * 0.7) { S.hinge = 0; S.w.copy(S.axis).multiplyScalar(S.spin * 0.8); S.v.copy(S.w).cross(S.r); }
+    } else { S.v.y -= 9.8 * dt; S.com.addScaledVector(S.v, dt); spin(S.q, S.w, dt); }
+    S.tick++; var hits = 0, C = house.chunks, size = S.list.length;
+    for (i = 0; i < S.list.length; i++) { c = S.list[i]; if (c.state !== 4) continue;
+      tv.copy(c.off).applyQuaternion(S.q); c.p.copy(S.com).add(tv); c.q.copy(S.q).multiply(c.q0); c.iq.copy(c.q).conjugate();
+      if (S.hinge > 0) bv2.copy(S.axis).multiplyScalar(S.spin).cross(tv4.copy(c.p).sub(S.pivot)); else bv2.copy(S.w).cross(tv).add(S.v);      // speed of THIS bit
+      var sp = bv2.length(), low = c.h[1] < 0.3 ? 0.35 : c.h[1] * 0.75, crunch = c.p.y - low < groundAt(c.p.x, c.p.z);
+      if (!crunch && (S.tick + i) % 2 === 0 && c.p.y < 7) for (j = 0; j < C.length; j++) { n = C[j]; if (n.state !== 0) continue; var dy = c.p.y - n.p.y; if (dy < 0 || dy > 1.0 || Math.abs(n.p.x - c.p.x) > 1.0 || Math.abs(n.p.z - c.p.z) > 1.0) continue;
+        hurt(n, 0.12 + sp * 0.17, bv2, sp); if (sp > 2.5) crunch = true; if (!S.hinge) S.v.multiplyScalar(0.93); break; }
+      if (crunch) { hits++; tv2.copy(bv2).multiplyScalar(0.35); tv2.y = Math.abs(tv2.y) * 0.25; tv2.x += (c.p.x - S.com.x) * 0.35; tv2.z += (c.p.z - S.com.z) * 0.35;      // squashed bits squirt outwards
+        if (c.brick && sp > 2.5 && Math.random() < 0.6) shatter(c, tv2, sp); else breakChunk(c, tv2, 1);
+        if (!S.hinge) { S.v.y *= 0.965; S.w.x += (c.p.z - S.com.z) * 0.012 * -sp; S.w.z += (c.p.x - S.com.x) * 0.012 * sp; if (S.w.length() > 1.4) S.w.setLength(1.4); }
+        continue; }
+      c.pool.set(c.i, c.p, c.q, ONE); }
+    if (hits) { S.list = S.list.filter(function (c) { return c.state === 4; }); if (hits > 2) kick(Math.min(1, hits * 0.12)); }
+    if (S.list.length < 4) { S.list.forEach(function (c) { if (c.state === 4) breakChunk(c, S.v, 1); }); slabs.splice(k, 1); }
+  }
+}
+var bv2 = V(0, 0, 0);
+// SHOCKWAVE: a hit also cracks whatever is near it, less the further out you go
+var shockList = [];
+function shock(at, power, vel, sp) {
+  var R = 1.9 + Math.min(sp, 14) * 0.12, C = house.chunks, i; shockList.length = 0;
+  for (i = 0; i < C.length; i++) if (C[i].state === 0) { var d = C[i].p.distanceTo(at); if (d < R) shockList.push(C[i], 1 - d / R); }
+  tv2.copy(vel).multiplyScalar(0.5); bv2.copy(tv2); for (i = 0; i < shockList.length; i += 2) hurt(shockList[i], shockList[i + 1] * power, bv2, sp * 0.6);
+}
+function hurt(c, amount, vel, force) {
+  if (c.state !== 0) return false; var before = c.hp; c.hp -= amount;
+  if (c.house.power && c.house.hits++ > 6) { c.house.power = 0; c.house.flicker = 1.3; }
+  if (c.hp <= 0) { breakChunk(c, vel, force); return true; }
+  if (before > 0.55 && c.hp <= 0.55) {     // cracked: gets shoved a bit crooked first
+    tv4.set(rnd(-0.1, 0.1), rnd(-0.06, 0.02), rnd(-0.1, 0.1)); tv3.copy(c.p).add(tv4);
+    tq.set(rnd(-0.03, 0.03), rnd(-0.03, 0.03), rnd(-0.03, 0.03), 1).normalize().multiply(c.q); c.pool.set(c.i, tv3, tq, ONE); if (c.type !== 'winlit') c.pool.paint(c.i, c.paint[0] * 0.80, c.paint[1] * 0.78, c.paint[2] * 0.76);      // cracked bits go darker, so you can see what's about to fail
+    puff(c.p.x, c.p.y, c.p.z, 1, 1, 0.4);
+  }
+  return false;
+}
+// How deep is a ball inside a chunk's box? (turn the ball into the chunk's own space first)
+function ballHits(c, p, r) {
+  tv.copy(p).sub(c.p); if (tv.lengthSq() > (r + 1.8) * (r + 1.8)) return false;
+  tv.applyQuaternion(c.iq); var h = c.h;
+  var x = Math.max(Math.abs(tv.x) - h[0], 0), y = Math.max(Math.abs(tv.y) - h[1], 0), z = Math.max(Math.abs(tv.z) - h[2], 0);
+  return x * x + y * y + z * z < r * r;
+}
+var ZERO = V(0, 0, 0), spinQ = new THREE.Quaternion(), flatQ = new THREE.Quaternion(), scl = V(1, 1, 1);
+function spin(q, w, dt) { spinQ.set(w.x * dt / 2, w.y * dt / 2, w.z * dt / 2, 1).normalize(); q.premultiply(spinQ); }
+// OBJECT MOTION BLUR: stretch a fast thing along the way it's flying, like a smear frame in a cartoon.
+// Costs nothing to draw, and it can't make you sick because your view itself stays sharp.
+function smear(m, v) {
+  var sp = v.length(); if (!settings.blur || sp < 3) return m; var k = Math.min((sp - 3) * 0.10, 1.3), x = v.x / sp, y = v.y / sp, z = v.z / sp, e = m.elements;
+  for (var i = 0; i < 12; i += 4) { var d = (e[i] * x + e[i + 1] * y + e[i + 2] * z) * k; e[i] += x * d; e[i + 1] += y * d; e[i + 2] += z * d; } return m;
+}
+function updateBreaking(dt) {
+  var i, c, H = house;
+  updateSlabs(dt);
+  if (H.dirty) checkSupport(H);
+  for (i = 0; i < H.over.length; i++) { c = H.over[i]; if (c.state !== 0) continue;                                // overloaded: groans, cracks, then goes
+    if (Math.random() < dt * 1.5) puff(c.p.x, c.p.y, c.p.z, 1, 0.9, 0.5, 0.2); hurt(c, dt * 0.7 * Math.min(c.load / c.cap, 3), ZERO, 0.8); }
+  if (H.flicker > 0) { H.flicker -= dt; var on = H.flicker > 0 && Math.sin(H.flicker * 47) + Math.sin(H.flicker * 23) > 0 ? 1 : -1;
+    for (i = 0; i < H.chunks.length; i++) { c = H.chunks[i]; if (c.type === 'winlit') c.pool.paint(c.i, on * c.paint[0], c.paint[1], c.paint[2]); } }
+
+  for (i = moving.length - 1; i >= 0; i--) {
+    c = moving[i]; var oldY = c.p.y, thin = 0.16;
+    if (c.state === 1) {
+      c.v.y -= 9.8 * dt; c.p.addScaledVector(c.v, dt); spin(c.q, c.w, dt);
+      c.age += dt; var floorY = groundAt(c.p.x, c.p.z), on2 = null;                                  // lands on the rubble, not through it
+      if (c.age > 0.2 && (i + Math.round(state.time * 60)) % 3 === 0 && c.v.lengthSq() > 16 && c.p.y < 8) for (var m = 0; m < H.chunks.length; m++) {      // flying debris smashes what it hits
+        var M = H.chunks[m]; if (M.state !== 0 || M.type === 'floor' || M.p.distanceToSquared(c.p) > 1.3) continue; var hs = c.v.length(); bv2.copy(c.v); hurt(M, hs * 0.07, bv2, hs * 0.4); c.v.multiplyScalar(0.45); break; }
+      if (c.v.y < 0 && oldY > 3.1 && c.p.y < 3.6) for (var f = 0; f < H.chunks.length; f++) {    // landing on the upstairs floor?
+        var F = H.chunks[f]; if (F.type !== 'floor' || F.state !== 0) continue;
+        if (Math.abs(F.p.x - c.p.x) < 1 && Math.abs(F.p.z - c.p.z) < 1) { if (oldY >= F.p.y) { if (!hurt(F, 0.04 * -c.v.y, c.v, 0.6)) { floorY = F.p.y + 0.11; on2 = F; } } break; } }
+      if (c.p.y < floorY + thin && c.v.y < 0) {
+        c.p.y = floorY + thin; if (c.brick && c.v.y < -5 && !on2 && Math.random() < 0.7) { moving.splice(i, 1); tv2.set(c.v.x * 0.5, 1.2, c.v.z * 0.5); shatter(c, tv2, 4); continue; }      // bricks burst when they land hard
+        if (c.v.y < -4) puff(c.p.x, floorY + 0.3, c.p.z, 1, 2, 0.6);
+        c.v.y *= -0.18; c.v.x *= 0.55; c.v.z *= 0.55; c.w.multiplyScalar(0.4); c.still++;
+        if (c.still > 2 || Math.abs(c.v.y) < 0.6) { c.state = 2; c.still = 0; c.restOn = on2; }
+      }
+    } else {                                                  // state 2: lie flat, then become rubble
+      c.still += dt; if (c.restOn && c.restOn.state !== 0) { c.restOn = null; c.state = 1; c.still = 0; c.v.set(0, -0.5, 0); continue; }
+      if (c.still < 0.5) {       // tip over onto its biggest face
+        tv.set(0, c.h[1] < c.h[2] ? 1 : 0, c.h[1] < c.h[2] ? 0 : 1).applyQuaternion(c.q); if (tv.y < 0) tv.negate();
+        flatQ.setFromUnitVectors(tv, UP).multiply(c.q); c.q.slerp(flatQ, 1 - Math.exp(-dt * 11));
+      }
+      if (c.still > 3) { c.s -= dt * 1.2; if (c.s < 0.15) { moving.splice(i, 1);
+          if (c.restOn) { c.state = 3; c.pool.mat(c.i, HIDE); } else finish(c); continue; } }
+    }
+    c.pool.mat(c.i, smear(tmpM.compose(c.p, c.q, scl.set(c.s, c.s, c.s)), c.state === 1 ? c.v : ZERO));
+  }
+  for (i = 0; i < T.MAX_CHIPS; i++) { c = chips[i]; if (!c.on) continue; c.t -= dt;
+    if (c.t <= 0) { c.on = false; chipPool.mat(i, HIDE); continue; }
+    if (!c.flat) { c.v.y -= 9.8 * dt; c.p.addScaledVector(c.v, dt); spin(c.q, c.w, dt); var gy = groundAt(c.p.x, c.p.z) + 0.1;
+      if (c.p.y < gy) { c.p.y = gy; if (c.v.y < -2.2) { c.v.y *= -0.32; c.v.x *= 0.6; c.v.z *= 0.6; c.w.multiplyScalar(0.6); } else { c.v.set(0, 0, 0); c.flat = true; } } }      // bounce, then stop
+    var s = c.s * Math.min(1, c.t * 2); chipPool.mat(i, smear(tmpM.compose(c.p, c.q, scl.set(s, s, s)), c.v)); }
+  for (i = 0; i < piles.length; i++) { var p = piles[i], hh = heap[cell(p.x, p.z)]; if (p.goal - p.s < 0.01 && Math.abs(hh - p.h) < 0.01) continue; p.s += (p.goal - p.s) * Math.min(1, dt * 4); p.h += (hh - p.h) * Math.min(1, dt * 4);
+    tq.setFromAxisAngle(UP, p.yaw); pilePool.set(i, tv.set(p.x, slabBase(p.x, p.z) + p.h * 0.3, p.z), tq, scl.set(p.s, p.s * 0.8 + p.h * 0.95, p.s)); }
+  for (i = 0; i < props.length; i++) { p = props[i]; if (p.down && p.t < 1) { p.t += dt; drawProp(p); } }
+}
+var house = makeHouse(0, 0, 0, [0.95, 0.87, 0.72], [0.64, 0.42, 0.34]);
+function rebuild() { clearRubble(); resetHouse(house); resetProps(); }
+
+// =====================================================================
+// 9. THE ARM AND LEGS
+// =====================================================================
+var STEEL = [0.36, 0.38, 0.40], DARK = [0.17, 0.18, 0.20], YEL = [0.84, 0.35, 0.20], RUST = [0.42, 0.27, 0.18];
+function metal(c, extra) { var o = { c: c, q: Q_METAL }; for (var k in extra) o[k] = extra[k]; return o; }
+var L1 = 6.4, L2 = 8.0;                         // upper arm, forearm + fist
+function worldMesh(g) { var m = new THREE.Mesh(g.build(), worldMat(atlas)); m.frustumCulled = false; m.renderOrder = 1; scene.add(m); return m; }
+var GUN = [0.55, 0.59, 0.52], INK = [0.24, 0.26, 0.25];
+function paintO(c) { return { c: c, m: PAINT }; }
+var upper = worldMesh((function () { var g = new Geo();
+  g.box(0, 0, -0.1, 2.0, 2.1, 2.0, metal(GUN)).box(0, 0, -0.1, 2.3, 1.1, 1.1, { c: INK, m: [0.40, 0.1] }).box(0, 0, -3.5, 1.15, 1.25, 5.2, { c: INK, m: [0.40, 0.1] });
+  return g.box(0, 0.1, -2.5, 1.5, 1.5, 1.9, metal(GUN)).box(0, 0.88, -2.5, 0.7, 0.1, 1.5, { c: YEL, m: [0.34, 0] }).box(0, 0, -4.7, 1.4, 1.4, 1.0, metal(GUN)).box(0, 0, -6.4, 1.8, 1.4, 1.4, { c: INK, m: [0.40, 0.1] }); })());
+var fore = worldMesh((function () { var g = new Geo(), i;
+  g.box(0, 0, -0.2, 1.4, 1.7, 1.6, metal(GUN)).box(0, 0, -2.9, 2.1, 2.0, 3.8, metal(GUN)).box(0, 1.08, -2.9, 1.5, 0.2, 3.2, { c: INK, m: [0.40, 0.1] }).box(0, 0, -4.95, 1.7, 1.6, 0.5, { c: INK, m: [0.40, 0.1] });
+  for (i = 0; i < 4; i++) g.box(0, 1.22, -1.75 - i * 0.78, 1.2, 0.12, 0.42, { c: YEL, m: [0.34, 0] });
+  return g.box(1.14, 0, -2.9, 0.22, 1.2, 2.8, { c: INK, m: [0.40, 0.1] }).box(-1.14, 0, -2.9, 0.22, 1.2, 2.8, { c: INK, m: [0.40, 0.1] }).box(0, 0, -5.5, 0.95, 0.95, 1.0, metal(GUN)); })());
+// THE HAND. Palm is one mesh; the 14 finger blocks are one InstancedMesh, posed every frame.
+var fist = worldMesh(new Geo().box(0, 0, 0.75, 2.5, 0.95, 1.9, metal(GUN)).box(0, 0.55, 0.85, 1.9, 0.2, 1.3, { c: INK, m: [0.40, 0.1] }).box(0, 0.66, 0.85, 1.1, 0.1, 0.7, { c: YEL, m: [0.34, 0] }).box(0, 0, 1.85, 1.5, 1.0, 0.5, { c: INK, m: [0.40, 0.1] }).box(-1.35, -0.1, 0.9, 0.5, 0.8, 0.95, { c: INK, m: [0.40, 0.1] }));
+var fingerPool = new Pool(new Geo().box(0, 0, -0.5, 1, 1, 0.94, { c: [1, 1, 1], tint: 1, q: Q_METAL, m: [0.30, 0.25] }).box(0, 0.5, -0.5, 0.62, 0.16, 0.6, { c: [1.6, 1.6, 1.6], tint: 1, m: [0.24, 0.6] }).build(), 14, true);
+(function () { for (var i = 0; i < 14; i++) { var tip = i < 12 ? i % 3 === 2 : i === 13, c = tip ? [0.80, 0.76, 0.66] : i % 3 === 1 ? INK : GUN; fingerPool.paint(i, c[0], c[1], c[2]); } })();
+var FINGERS = [[-0.92, 1.0], [-0.31, 1.1], [0.31, 1.05], [0.92, 0.9]], hand = { curl: 0.3 }, fq = new THREE.Quaternion(), fe = new THREE.Euler(), fp = V(0, 0, 0), fs = V(1, 1, 1), hx = new THREE.Quaternion();
+function poseHand(dt, speed, hitting) {
+  // relaxed and open when still, clenches into a fist when it's moving fast or hitting something
+  var want = hitting ? 1 : clamp((speed - 2.5) / 7, 0, 1); hand.curl += (want - hand.curl) * Math.min(1, dt * (want > hand.curl ? 9 : 2.6));
+  var n = 0, f, j, c = hand.curl, H = fist.quaternion;
+  function seg(w, len) { fingerPool.set(n++, fp, hx.copy(H).multiply(fq), fs.set(w, w, len)); }
+  function world(x, y, z) { fp.set(x, y, z).applyQuaternion(H).add(fist.position); }
+  for (f = 0; f < 4; f++) {
+    var F = FINGERS[f], spread = -(f - 1.5) * 0.17 * (1 - c), bend = -(0.10 + 0.05 * Math.sin(state.time * 1.3 + f)) - c * 0.75, L = [1.05 * F[1], 0.85 * F[1], 0.7 * F[1]];
+    world(F[0], 0.02, -0.2); var lx = F[0], ly = 0.02, lz = -0.2, W = [0.54, 0.5, 0.42];
+    for (j = 0; j < 3; j++) { fe.set(bend, spread, 0, 'YXZ'); fq.setFromEuler(fe); seg(W[j], L[j]);
+      tv3.set(0, 0, -L[j]).applyQuaternion(fq); lx += tv3.x; ly += tv3.y; lz += tv3.z; world(lx, ly, lz); bend -= 0.36 + c * 1.12; }
+  }
+  fe.set(-0.25 - c * 0.35, 0.75 - c * 1.15, 0, 'YXZ'); fq.setFromEuler(fe); world(-1.45, -0.12, 0.6); seg(0.56, 1.0);
+  tv3.set(0, 0, -1).applyQuaternion(fq); world(-1.45 + tv3.x, -0.12 + tv3.y, 0.6 + tv3.z); fe.set(-0.45 - c * 0.5, 0.2 - c * 1.3, 0, 'YXZ'); fq.setFromEuler(fe); seg(0.46, 0.9);
+}
+var piston = worldMesh(new Geo().box(0, 0, -0.5, 0.26, 0.26, 1, { c: [0.80, 0.81, 0.82], m: [0.16, 1] }).box(0, 0, -0.27, 0.42, 0.42, 0.54, metal(DARK)));
+function leg() { return { shin: worldMesh(new Geo().box(0, 0, -2.6, 1.5, 1.5, 5.2, metal(GUN)).box(0, 0.85, -2, 1.1, 0.3, 3, { c: YEL, m: [0.34, 0] }).box(0, 0, 0, 1.8, 1.8, 1.6, { c: INK, m: [0.40, 0.1] })),
+  foot: worldMesh(new Geo().box(0, 0.55, -0.4, 2.2, 1.0, 3.2, metal(GUN)).box(-0.6, 0.35, -2.45, 0.85, 0.7, 1.1, { c: INK, m: [0.40, 0.1] }).box(0.6, 0.35, -2.45, 0.85, 0.7, 1.1, { c: INK, m: [0.40, 0.1] }).box(0, 1.25, 0.1, 1.3, 0.8, 1.3, { c: INK, m: [0.40, 0.1] })), x: 0, y: 0, z: 0 }; }
+var legs = [leg(), leg()];
+
+var arm = { yaw: 0.25, pitch: -0.25, vy: 0, vp: 0, aimYaw: 0.25, aimPitch: -0.25, roll: 0, aimRoll: 0, tip: V(0, 0, 0), vel: V(0, 0, 0), last: V(0, 0, 0), fresh: true,
+  shoulder: V(0, 0, 0), elbow: V(0, 0, 0), strain: 0, contacts: 0, work: 0, smooth: V(0,0,0) };
+var aimPoint = V(0, 0, 0);
+function dirFrom(yaw, pitch, out) { var c = Math.cos(pitch); return out.set(Math.sin(yaw) * c, Math.sin(pitch), -Math.cos(yaw) * c); }
+function reachPoint(yaw, pitch, out) {          // where the fist goes for an aim angle, never below ground
+  dirFrom(yaw, pitch, out); var d = T.REACH; if (out.y < -0.05) d = Math.min(d, (T.EYE - T.FIST_R) / -out.y);
+  return out.multiplyScalar(d).applyAxisAngle(UP, rig.rotation.y).add(rig.position);
+}
+var ballP = [V(0,0,0), V(0,0,0), V(0,0,0)], ballR = [T.FIST_R + 0.35, 1.2, 1.15], bv = V(0,0,0);
+function updateArm(dt) {
+  var S = SENS[settings.sens - 1], ty = clamp(arm.aimYaw * S.gain, -1.25, 1.75), tp = clamp(arm.aimPitch * S.gain, -1.25, 0.95);
+  tp += Math.sin(walkState.phase * 2) * 0.012 * walkState.amount;
+  var ey = ty - arm.yaw, ep = tp - arm.pitch, w = S.speed;
+  // A spring pulls the arm to your aim, but its push and top speed are capped. The caps
+  // are what make it feel like 30 tonnes instead of a mouse cursor.
+  var ay = T.ARM_SPRING * w * ey - T.ARM_DAMP * arm.vy, ap = T.ARM_SPRING * w * ep - T.ARM_DAMP * arm.vp, cap = T.ARM_MAX_ACCEL * w, len = Math.sqrt(ay * ay + ap * ap);
+  if (len > cap) { ay *= cap / len; ap *= cap / len; }
+  arm.vy += ay * dt; arm.vp += ap * dt;
+  if (arm.contacts) { var drag = Math.exp(-dt * 2.6 * Math.min(arm.contacts, 4)); arm.vy *= drag; arm.vp *= drag; }     // chewing through a wall slows it
+  len = Math.sqrt(arm.vy * arm.vy + arm.vp * arm.vp); if (len > T.ARM_MAX_SPEED * w) { arm.vy *= T.ARM_MAX_SPEED * w / len; arm.vp *= T.ARM_MAX_SPEED * w / len; }
+  arm.yaw += arm.vy * dt; arm.pitch += arm.vp * dt; arm.roll += (arm.aimRoll - arm.roll) * Math.min(1, dt * 2.5);
+  var err = Math.sqrt(ey * ey + ep * ep);
+
+  arm.last.copy(arm.tip); reachPoint(arm.yaw, arm.pitch, arm.tip); reachPoint(ty, tp, aimPoint);
+  arm.shoulder.set(3.5, -1.9, -0.4).applyAxisAngle(UP, rig.rotation.y).add(rig.position);
+  // Two-bone IK: we know the shoulder, the fist and both bone lengths, so the elbow is
+  // just the third corner of a triangle (cosine rule from maths class, finally useful).
+  tv.copy(arm.tip).sub(arm.shoulder); var D = tv.length(); tv.divideScalar(D);
+  if (D > L1 + L2 - 0.05) { D = L1 + L2 - 0.05; arm.tip.copy(arm.shoulder).addScaledVector(tv, D); }
+  if (arm.fresh) { arm.last.copy(arm.tip); arm.fresh = false; }
+  arm.vel.copy(arm.tip).sub(arm.last).divideScalar(dt);
+  var a = (L1 * L1 - L2 * L2 + D * D) / (2 * D), hgt = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+  tv2.set(1, -0.25, 0.1).applyAxisAngle(UP, rig.rotation.y); tv2.addScaledVector(tv, -tv2.dot(tv)).normalize();      // elbow points out to the right
+  arm.elbow.copy(arm.shoulder).addScaledVector(tv, a).addScaledVector(tv2, hgt);
+  point(upper, arm.shoulder, arm.elbow); point(fore, arm.elbow, arm.tip);
+  fist.position.copy(arm.tip); fist.quaternion.copy(fore.quaternion); fist.rotateZ(arm.roll - 0.62);       // palm faces inwards, like your own right hand
+  tv.set(0, 1.35, -2.4).applyQuaternion(upper.quaternion).add(arm.shoulder); tv2.set(0, 1.2, -1.6).applyQuaternion(fore.quaternion).add(arm.elbow);
+  point(piston, tv, tv2); piston.scale.set(1, 1, tv.distanceTo(tv2));
+
+  // --- hitting stuff ---
+  ballP[0].copy(arm.tip); ballP[1].lerpVectors(arm.elbow, arm.tip, 0.62); ballP[2].lerpVectors(arm.elbow, arm.tip, 0.3);
+  poseHand(dt, arm.vel.length(), arm.contacts > 0);
+  arm.contacts = 0; var b, i, c, C = house.chunks, broke = 0, tear = false;
+  for (b = 0; b < 3; b++) {
+    bv.copy(arm.vel).multiplyScalar(b === 0 ? 1 : b === 1 ? 0.65 : 0.4); var sp = bv.length();
+    tv2.set(ballP[b].x - house.x, 0, ballP[b].z - house.z);
+    if (tv2.length() < house.r + 2 && ballP[b].y < 10) for (i = 0; i < C.length; i++) { c = C[i];
+      if ((c.state !== 0 && c.state !== 4) || !ballHits(c, ballP[b], ballR[b])) continue;
+      if (c.state === 4) { if (sp > 1.5) { breakChunk(c, bv, sp); broke++; } continue; }      // you can swat a wall while it's falling
+      if (sp < 0.4 && err < 0.12) continue;                    // just resting there
+      arm.contacts++;
+      if (hurt(c, dt * (2.6 + sp * 2 + sp * sp * 3) * T.POWER, bv, sp)) { broke++; tear = tear || b === 0; arm.vy *= 0.985; arm.vp *= 0.985; } }
+    if (ballP[b].y < 7.5) for (i = 0; i < props.length; i++) { var p = props[i]; if (p.down) continue;
+      var dx = p.x - ballP[b].x, dz = p.z - ballP[b].z, rr = ballR[b] + p.P.r;
+      if (dx * dx + dz * dz < rr * rr && ballP[b].y - ballR[b] < p.P.h[1] * 2) flatten(p, bv.x, bv.z); }
+  }
+  if (tear && arm.vel.length() > 2) shock(arm.tip, Math.min(1.1, 0.25 + arm.vel.length() * 0.09) * T.POWER, arm.vel, arm.vel.length());
+  if (broke) kick(Math.min(0.8, 0.2 + broke * 0.12));
+  if (arm.contacts) state.lastHit = state.time;
+  var spd = Math.sqrt(arm.vy * arm.vy + arm.vp * arm.vp);
+  arm.work += (clamp(spd / 1.35 * 0.7 + Math.min(arm.contacts, 4) * 0.12, 0, 1) - arm.work) * Math.min(1, dt * 5);
+  arm.strain += ((arm.contacts ? clamp(err * 1.6 + arm.contacts * 0.1, 0.25, 1) : clamp(err * 0.35, 0, 0.45)) - arm.strain) * Math.min(1, dt * 6);
+}
+var lookM = new THREE.Matrix4();
+function point(m, from, to) { m.position.copy(from); lookM.lookAt(from, to, UP); m.quaternion.setFromRotationMatrix(lookM); }
+
+// =====================================================================
+// 10. WALKING
+// =====================================================================
+var walkState = { want: 0, speed: 0, phase: 0, amount: 0, side: 0 }, inp = { walk: 0 };
+function updateWalk(dt) {
+  walkState.want = state.started ? inp.walk * T.WALK : 0;
+  walkState.speed += clamp(walkState.want - walkState.speed, -7 * dt, 4.5 * dt);
+  var sp = walkState.speed, s = Math.sin(rig.rotation.y), c = Math.cos(rig.rotation.y), ox = rig.position.x, oz = rig.position.z;
+  if (Math.abs(sp) > 0.01) {
+    var x = ox - s * sp * dt, z = oz - c * sp * dt, i, ch;
+    x = clamp(x, -T.EDGE, T.EDGE); z = clamp(z, -T.EDGE, T.EDGE);
+    if (Math.abs(x - house.x) < 9 && Math.abs(z - house.z) < 9) for (i = 0; i < house.chunks.length; i++) { ch = house.chunks[i];      // walls you haven't smashed block your legs
+      if (ch.state !== 0 || !ch.blocks || ch.type === 'floor') continue;
+      tv.set(x, ch.p.y, z).sub(ch.p).applyQuaternion(ch.iq); var h = ch.h; if (ch.type === 'roof') continue;
+      var cx = clamp(tv.x, -h[0], h[0]), cz = clamp(tv.z, -h[2], h[2]), dx = tv.x - cx, dz = tv.z - cz, d2 = dx * dx + dz * dz;
+      if (d2 < T.BODY_R * T.BODY_R && d2 > 1e-6) { var d = Math.sqrt(d2), k = (T.BODY_R - d) / d; tv2.set(dx * k, 0, dz * k).applyQuaternion(ch.q); x += tv2.x; z += tv2.z;
+        tv2.set(-s * sp, 0, -c * sp); hurt(ch, dt * 3.5, tv2, 3); } }        // keep leaning on it and the legs crunch through
+    rig.position.x = x; rig.position.z = z;
+    var real = Math.sqrt((x - ox) * (x - ox) + (z - oz) * (z - oz)) / dt; if (real < Math.abs(sp) * 0.3) walkState.speed *= Math.exp(-dt * 5);
+    var before = Math.floor(walkState.phase / Math.PI); walkState.phase += (sp > 0 ? 1 : -1) * Math.min(real, 9) * dt / T.STRIDE * Math.PI * 2;
+    if (Math.floor(walkState.phase / Math.PI) !== before) footfall();
+  }
+  walkState.amount += ((Math.abs(sp) > 0.3 ? 1 : 0) - walkState.amount) * Math.min(1, dt * 4);
+  for (i = 0; i < 2; i++) {
+    var L = legs[i], ph = walkState.phase + i * Math.PI, sgn = i ? -1 : 1, am = walkState.amount;
+    var fwd = -Math.cos(ph) * T.STRIDE * 0.25 * am, lift = Math.max(0, Math.sin(ph)) * 1.5 * am;
+    L.foot.position.set(sgn * 1.75, lift, -fwd - 1.6).applyAxisAngle(UP, rig.rotation.y); L.foot.position.x += rig.position.x; L.foot.position.z += rig.position.z;
+    L.foot.rotation.set(-lift * 0.12, rig.rotation.y, 0, 'YXZ');
+    tv.set(sgn * 1.9, 6 + lift * 0.4, -fwd * 0.6 - 2.1).applyAxisAngle(UP, rig.rotation.y); tv.x += rig.position.x; tv.z += rig.position.z;
+    tv2.copy(L.foot.position); tv2.y += 1; point(L.shin, tv, tv2);
+  }
+}
+function footfall() {
+  walkState.side = 1 - walkState.side; var L = legs[Math.floor(walkState.phase / Math.PI) % 2 ? 0 : 1];
+  var p = L.foot.position; puff(p.x, 0.3, p.z, 4, 2, 1.5, 0.7); kick(0.32); lampOn[5] = 0.22;
+  for (var i = 0; i < props.length; i++) { var o = props[i], dx = o.x - p.x, dz = o.z - p.z, r = 1.7 + o.P.r; if (!o.down && dx * dx + dz * dz < r * r) flatten(o, dx, dz); }
+}
+var turnBlink = 0;
+function snapTurn(dir) {                    // +1 = left
+  if (!state.started) return; var a = dir * T.SNAP * DEG; rig.rotation.y += a;
+  arm.yaw += a; arm.yaw = clamp(arm.yaw, -2.2, 2.2); arm.fresh = true;      // the arm stays put in the world, then has to haul itself around after you
+  post.skip = true; trail.reset(); turnBlink = 0.16; kick(0.2);
+}
+
+// FIST SMEAR: remembers where the fist was for the last few ticks and draws a fading ribbon through those spots
+var trail = (function () {
+  var N = 9, g = new THREE.BufferGeometry(), pos = new Float32Array(N * 6), al = new Float32Array(N * 2), idx = [], i, H = [], acc = 0;
+  for (i = 0; i < N; i++) { H.push(V(0, 0, 0)); if (i < N - 1) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2); }
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aA', new THREE.BufferAttribute(al, 1)); g.setIndex(idx);
+  var m = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { uHi: U.uHi, uLift: U.uLift, uGain: U.uGain, uCS: U.uCS },
+    vertexShader: 'attribute float aA; varying float a; void main(){ a = aA; gl_Position = projectionMatrix*viewMatrix*vec4(position,1.0); }', fragmentShader: GRADE + 'uniform vec3 uHi; varying float a; void main(){ gl_FragColor = vec4(grade(vec3(0.66,0.70,0.62)*(uHi+0.2)), a); }' }));
+  m.frustumCulled = false; m.renderOrder = 12; m.visible = false; scene.add(m);
+  return { mesh: m, reset: function () { H.forEach(function (h) { h.copy(arm.tip); }); }, update: function (dt) {
+    acc += dt; while (acc > 0.034) { acc -= 0.034; H.unshift(H.pop().copy(arm.tip)); }
+    var k = settings.blur ? clamp((arm.vel.length() - 3) / 7, 0, 1) : 0; m.visible = k > 0.02; if (!m.visible) return;
+    tv.copy(arm.tip).sub(rig.position); tv2.copy(arm.vel).cross(tv).normalize();                      // ribbon always faces you
+    for (var i = 0; i < N; i++) { var w = 1.3 * (1 - i / N * 0.35), h = i ? H[i - 1] : arm.tip; pos[i * 6] = h.x + tv2.x * w; pos[i * 6 + 1] = h.y + tv2.y * w; pos[i * 6 + 2] = h.z + tv2.z * w; pos[i * 6 + 3] = h.x - tv2.x * w; pos[i * 6 + 4] = h.y - tv2.y * w; pos[i * 6 + 5] = h.z - tv2.z * w; al[i * 2] = al[i * 2 + 1] = 0.62 * k * Math.pow(1 - i / (N - 1), 1.2); }
+    g.attributes.position.needsUpdate = true; g.attributes.aA.needsUpdate = true; } };
+})();
+
+// CAMERA MOTION BLUR - LAPTOP ONLY.
+// Draw the frame into a texture along with its depth. For each pixel, work out where that bit of the world
+// was on screen last frame, then average a few samples along that line. The cockpit moves with you, so it's
+// compared with the cockpit's old position instead and stays sharp when you walk.
+var post = { rt: null, skip: true, prevWorld: new THREE.Matrix4(), prevRel: new THREE.Matrix4(), dt: 0.016, broken: false };
+function setupPost(w, h) {
+  if (post.rt) { post.rt.depthTexture.dispose(); post.rt.dispose(); }
+  var RT = renderer.capabilities.isWebGL2 && THREE.WebGLMultisampleRenderTarget ? THREE.WebGLMultisampleRenderTarget : THREE.WebGLRenderTarget;
+  post.rt = new RT(w, h, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, stencilBuffer: false }); post.rt.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
+  if (!post.scene) {
+    post.mat = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { tC: { value: null }, tD: { value: null }, uIP: { value: new THREE.Matrix4() }, uP: { value: new THREE.Matrix4() }, uW: { value: new THREE.Matrix4() }, uR: { value: new THREE.Matrix4() }, uAmt: { value: 0 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: 'uniform sampler2D tC; uniform sampler2D tD; uniform mat4 uIP; uniform mat4 uP; uniform mat4 uW; uniform mat4 uR; uniform float uAmt; varying vec2 vUv;' +
+        'float zAt(vec2 u){ vec4 v = uIP*vec4(u*2.0-1.0, texture2D(tD,u).r*2.0-1.0, 1.0); return -v.z/v.w; }' +
+        'void main(){ vec4 v = uIP*vec4(vUv*2.0-1.0, texture2D(tD,vUv).r*2.0-1.0, 1.0); v /= v.w; bool near = -v.z < 2.2; vec4 q = uP*((near ? uR : uW)*v);' +
+        'vec2 d = (vUv - (q.xy/q.w*0.5+0.5))*uAmt*(near ? 0.3 : 1.0); float l = length(d); if (l > 0.035) d *= 0.035/l; vec4 c0 = texture2D(tC, vUv); if (l < 0.0006 || q.w <= 0.0) { gl_FragColor = c0; return; }' +
+        'float j = fract(52.9829189*fract(dot(gl_FragCoord.xy, vec2(0.06711056,0.00583715)))); vec3 s = c0.rgb; float n = 1.0;' +
+        'for (int i=0;i<9;i++){ vec2 u = vUv + d*((float(i)+j)/9.0-0.5); if ((zAt(u) < 2.2) == near) { s += texture2D(tC,u).rgb; n += 1.0; } }' +      // don't let the cockpit bleed into the view
+        'gl_FragColor = vec4(s/n, 1.0); }' });
+    post.scene = new THREE.Scene(); post.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); var q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), post.mat); q.frustumCulled = false; post.scene.add(q);
+  }
+  post.mat.uniforms.tC.value = post.rt.texture; post.mat.uniforms.tD.value = post.rt.depthTexture;
+}
+var dbs = new THREE.Vector2(), relM = new THREE.Matrix4();
+function draw() {
+  camera.updateMatrixWorld(); relM.multiplyMatrices(rig.matrixWorld.clone().invert(), camera.matrixWorld);
+  if (state.vr || !settings.blur || !settings.fancy || !state.started || !renderer.capabilities.isWebGL2) { renderer.render(scene, camera); post.skip = true; return; }
+  renderer.getDrawingBufferSize(dbs); if (!post.rt || post.rt.width !== dbs.x || post.rt.height !== dbs.y) setupPost(dbs.x, dbs.y);
+  renderer.setRenderTarget(post.rt); renderer.render(scene, camera); renderer.setRenderTarget(null);
+  var u = post.mat.uniforms; u.uIP.value.copy(camera.projectionMatrixInverse); u.uP.value.copy(camera.projectionMatrix);
+  u.uW.value.copy(post.prevWorld).invert().multiply(camera.matrixWorld); u.uR.value.copy(post.prevRel).invert().multiply(relM);
+  u.uAmt.value = post.skip ? 0 : 0.5 * clamp(0.0167 / post.dt, 0.25, 1.5);      // same blur length whatever the fps
+  renderer.render(post.scene, post.cam); post.prevWorld.copy(camera.matrixWorld); post.prevRel.copy(relM); post.skip = false;
+}
+
+// =====================================================================
+// 11. COCKPIT
+// Lighting is BAKED: worked out once per corner when the game loads, so it's free after that.
+// Everything here is in real metres around your head.
+// =====================================================================
+var cockpit = new THREE.Group(); rig.add(cockpit);
+var uAlarm = { value: 0 };
+(function shell() {
+  var g = new Geo(), A = [0.31, 0.35, 0.30], B = [0.20, 0.225, 0.195], Y = [0.40, 0.31, 0.23], s;
+  function b(x, y, w, o, h) { g.beam(x, y, w, h || w, { c: o || B, seg: [1, 1, 8], q: Q_METAL, m: [0.46, 0] }); }
+  // Windscreen: wider at the top than the bottom, thick black frame
+  b([-1.06, 0.53, -0.84], [1.06, 0.53, -0.84], 0.13); b([-0.68, -0.69, -1.03], [0.68, -0.69, -1.03], 0.06);
+  b([-0.68, -1.08, -0.98], [0.68, -1.08, -0.98], 0.08);
+  for (s = -1; s <= 1; s += 2) {
+    b([s * 1.04, 0.56, -0.82], [s * 0.66, -0.72, -1.03], 0.085); b([s * 0.66, -0.69, -1.03], [s * 0.60, -1.08, -0.98], 0.07);
+    b([s * 0.66, -0.70, -1.02], [s * 1.16, -0.62, 0.0], 0.09); b([s * 1.16, -0.62, 0.0], [s * 1.18, -0.62, 0.6], 0.09);
+    b([s * 1.04, 0.53, -0.82], [s * 1.08, 0.55, 0.6], 0.12); b([s * 1.17, -0.6, 0.22], [s * 1.07, 0.55, 0.22], 0.12);
+    // side consoles, tilted towards you
+    g.at(s * 0.80, -0.84, -0.66, 0.42, -s * 0.42, 0).box(0, -0.03, 0, 0.40, 0.07, 0.56, { c: A, seg: [4, 1, 5] }).box(0, 0.012, 0, 0.34, 0.02, 0.50, { c: B, seg: [4, 1, 5] }); g.at();
+    g.box(s * 1.10, -1.02, -0.2, 0.06, 0.8, 1.7, { c: B, seg: [1, 4, 8] });
+    // grab handles on the sill
+    if (s > 0) b([s * 0.44, -0.66, -1.0], [s * 0.44, -0.605, -1.0], 0.014, A); if (s > 0) b([s * 0.58, -0.66, -1.0], [s * 0.58, -0.605, -1.0], 0.014, A); if (s > 0) b([s * 0.432, -0.605, -1.0], [s * 0.588, -0.605, -1.0], 0.014, A);
+    // big yellow seat arms
+    g.at(s * 0.44, -1.0, -0.30, 0.16, -s * 0.20, 0).box(0, 0, 0, 0.24, 0.20, 0.62, { c: Y, m: LEATHER, q: Q_IRON, seg: [3, 3, 6] }).box(0, 0.115, 0.02, 0.18, 0.04, 0.50, { c: [0.33, 0.25, 0.18], m: LEATHER, q: Q_IRON, seg: [2, 1, 5] }); g.at();
+  }
+  g.box(0, 0.64, 0, 2.3, 0.10, 1.75, { c: B, seg: [8, 1, 8] }).box(0, -0.1, 0.75, 2.4, 1.8, 0.06, { c: B, seg: [6, 6, 1] }).box(0, -1.44, -0.2, 2.3, 0.05, 1.9, { c: B, seg: [6, 1, 6] });
+  g.at(0, -0.94, -0.83, 0.785, 0, 0).box(0, -0.06, 0, 0.74, 0.10, 0.57, { c: B, seg: [6, 1, 5] }); g.at();                                 // dash pod
+  g.box(0, -1.34, -0.86, 0.6, 0.30, 0.3, { c: B, seg: [4, 3, 3] });
+  g.at(-0.55, -0.585, -0.93, -0.50, 0.52, 0).box(0, 0, -0.04, 0.29, 0.225, 0.07, { c: A, seg: [3, 3, 1] }); g.at();                         // green screen body
+  g.at(-0.80, -0.395, -0.46, -0.40, 1.06, 0).box(0, 0, -0.03, 0.39, 0.39, 0.04, { c: A, seg: [4, 4, 1] }); g.at();                           // settings panel body
+  var geo = g.build(), p = geo.attributes.position, n = geo.attributes.normal, col = geo.attributes.aCol, red = [], i;
+  var lights = [[V(0, -0.68, -0.84), [1.0, 0.84, 0.64], 0.8], [V(-0.62, -0.72, -0.60), [1.0, 0.35, 0.25], 0.16], [V(0.66, -0.72, -0.60), [1.0, 0.35, 0.25], 0.16], [V(0, 0.2, -1.9), [0.42, 0.52, 0.68], 1.9], [V(0, 0.35, 0.3), [0.6, 0.5, 0.4], 0.5]];
+  for (i = 0; i < p.count; i++) {
+    gv.fromBufferAttribute(p, i); gn.fromBufferAttribute(n, i); var L = [0.13, 0.135, 0.15];
+    lights.forEach(function (l) { tv.copy(l[0]).sub(gv); var d = tv.length(), k = l[2] * (Math.max(0, tv.dot(gn) / d) * 0.85 + 0.12) / (0.25 + d * d * 1.6); L[0] += l[1][0] * k * 0.42; L[1] += l[1][1] * k * 0.42; L[2] += l[1][2] * k * 0.42; });
+    col.setXYZ(i, col.getX(i) * L[0], col.getY(i) * L[1], col.getZ(i) * L[2]);
+    tv.set(0.05, 0.6, -0.35).sub(gv); var dd = tv.length(); red.push(0.34 * (Math.max(0, tv.dot(gn) / dd) * 0.8 + 0.2) / (0.35 + dd * dd));
+  }
+  geo.setAttribute('aRed', new THREE.Float32BufferAttribute(red, 1));
+  // Baked light for the soft stuff, plus live PBR shine on top: as you turn, the sun slides across the paint and leather
+  var cm = new THREE.ShaderMaterial({ defines: settings.fancy ? { PBR: 1 } : {}, uniforms: { uA: uAlarm, uDay: U.uDay, uTex: { value: atlas }, uNrm: U.uNrm, uSun: U.uSun, uSunD: U.uSunD, uFog: U.uFog, uSkyT: U.uSkyT, uGnd: U.uGnd, uLo: U.uLo, uHi: U.uHi, uLift: U.uLift, uGain: U.uGain, uCS: U.uCS },
+    vertexShader: 'attribute vec3 aCol; attribute float aRed; attribute vec3 aTan; attribute vec2 aMat; uniform float uA; uniform float uDay; varying vec3 vC; varying vec2 vUv; varying vec3 vN; varying vec3 vT; varying vec3 vW; varying vec2 vM;' +
+      'void main(){ vUv = uv; vM = aMat; vN = mat3(modelMatrix)*normal; vT = mat3(modelMatrix)*aTan; vec4 w = modelMatrix*vec4(position,1.0); vW = w.xyz;' +
+      'vC = aCol*(1.0 + 1.5*uDay) + vec3(0.018,0.021,0.026)*uDay + vec3(1.0,0.10,0.05)*aRed*uA*(aCol*1.2+0.12); gl_Position = projectionMatrix*viewMatrix*w; }',
+    fragmentShader: [GRADE, 'uniform sampler2D uTex; uniform sampler2D uNrm; uniform vec3 uFog; uniform vec3 uSun; uniform vec3 uSunD; varying vec3 vC; varying vec2 vUv; varying vec3 vN; varying vec3 vT; varying vec3 vW; varying vec2 vM;',
+      '#ifdef PBR', PBR_LIB, '#endif',
+      'void main(){ float n=(fract(52.9829189*fract(dot(gl_FragCoord.xy, vec2(0.06711056,0.00583715))))-0.5)/160.0; vec3 col = vC*texture2D(uTex,vUv).rgb*1.15;',
+      '#ifdef PBR',
+      'vec4 nr = texture2D(uNrm, vUv); vec3 N = normalize(vN), T = normalize(vT + vec3(1e-5)); vec2 b = nr.xy*2.0-1.0; N = normalize(N + T*b.x + cross(N,T)*b.y);',
+      'vec3 V = normalize(cameraPosition - vW); float rough = clamp(vM.x*(0.5+nr.z), 0.08, 1.0); vec3 soft = mix(uLo,uHi,N.y*0.5+0.5)*0.35;',
+      'col *= nr.w; col += skyAt(reflect(-V,N), rough, soft)*envBrdf(vec3(0.045), rough, max(dot(N,V),0.02))*0.55;',
+      'col += uSun*max(dot(N,uSunD),0.0)*0.045*ggx(N,V,uSunD,rough)*1.4;',
+      '#endif',
+      'gl_FragColor = vec4(grade(col) + n, 1.0); }'].join('\n') });
+  worldMats.push(cm); var m = new THREE.Mesh(geo, cm);
+  m.renderOrder = -5; m.frustumCulled = false; cockpit.add(m);        // drawn first, so the GPU skips every world pixel hidden behind it
+})();
+function basic(o) { o.fog = false; o.toneMapped = false; var m = new THREE.MeshBasicMaterial(o);
+  m.onBeforeCompile = function (sh) { sh.uniforms.uLift = U.uLift; sh.uniforms.uGain = U.uGain; sh.uniforms.uCS = U.uCS;      // slip the same grading into Three's own shader
+    sh.fragmentShader = GRADE + '\n' + sh.fragmentShader.replace('#include <premultiplied_alpha_fragment>', 'gl_FragColor.rgb = grade(gl_FragColor.rgb);\n#include <premultiplied_alpha_fragment>'); }; return m; }
+
+// --- dashboard: painted dials, real moving needles ---
+var DW = 0.68, DH = 0.51, DPX = 792, DPY = 594, DIALS = [['SPEED', 'km/h'], ['HYDRAULIC', ''], ['ARM LOAD', 'tonnes'], ['CORE TEMP', '']], LAMPN = ['L-ARM', 'STRAIN', 'HEAT', 'NEAR', 'HYD', 'STEP'];
+var dash = new THREE.Group(); dash.position.set(0, -0.94, -0.83); dash.rotation.x = -0.785; dash.translateZ(0.004); cockpit.add(dash);
+var dialX = [205, 150, 587, 642], dialY = [290, 497, 290, 497], dialR = [118, 74, 118, 74];
+var dashTex = canvasTex(DPX, DPY, function (g, w, h) {
+  g.fillStyle = '#3d463e'; g.fillRect(0, 0, w, h); var a, k; g.strokeStyle = '#2c332d'; g.lineWidth = 8; g.strokeRect(8, 8, w - 16, h - 16);
+  g.fillStyle = '#2c332d'; g.fillRect(28, 20, w - 56, 20); g.fillStyle = '#d9553a'; g.fillRect(28, 25, w - 56, 9);      // the amber light bar
+  g.textAlign = 'center';
+  DIALS.forEach(function (d, n) { var x = dialX[n], y = dialY[n], R = dialR[n], big = R > 100;
+    g.fillStyle = '#262b27'; g.beginPath(); g.arc(x, y, R, 0, 7); g.fill(); g.fillStyle = '#e8dfc6'; g.beginPath(); g.arc(x, y, R - 6, 0, 7); g.fill();
+    g.strokeStyle = '#c8452e'; g.lineWidth = 10; g.beginPath(); if (n === 1) g.arc(x, y, R - 17, 2.36, 3.1); else g.arc(x, y, R - 17, 6.28, 7.07); g.stroke();
+    var N = big ? 20 : 10; for (k = 0; k <= N; k++) { a = 2.36 + k / N * 4.71; var L = k % 5 ? 11 : 22; g.strokeStyle = '#2b2a26'; g.lineWidth = k % 5 ? 3 : 6;
+      g.beginPath(); g.moveTo(x + Math.cos(a) * (R - 11), y + Math.sin(a) * (R - 11)); g.lineTo(x + Math.cos(a) * (R - 11 - L), y + Math.sin(a) * (R - 11 - L)); g.stroke(); }
+    g.fillStyle = '#2b2a26'; g.font = 'bold ' + (big ? 23 : 15) + 'px Arial'; g.fillText(d[0], x, y + R * 0.56); if (big) { g.font = '17px Arial'; g.fillText(d[1], x, y + R * 0.74); } });
+  g.font = 'bold 20px Arial'; LAMPN.forEach(function (t, n) { var x = 86 + n * 124; g.fillStyle = '#222823'; g.fillRect(x - 54, 58, 108, 42); g.fillStyle = '#ddd3b8'; g.fillText(t, x, 124); });
+  g.fillStyle = '#e8dfc6'; g.font = '900 62px Impact,Arial'; g.fillText('ONE', w / 2, 290); g.fillText('ARM', w / 2, 350); g.fillStyle = '#a9ad98'; g.font = '19px Arial'; g.fillText('unit 01', w / 2, 384);
+  for (k = 0; k < 10; k++) { g.fillStyle = k % 2 ? '#333b34' : '#c8452e'; g.beginPath(); g.moveTo(266 + k * 26, 520); g.lineTo(292 + k * 26, 520); g.lineTo(280 + k * 26, 556); g.lineTo(254 + k * 26, 556); g.fill(); }
+});
+var dm = new THREE.Mesh(new THREE.PlaneGeometry(DW, DH), basic({ map: dashTex, color: 0xf2eee4 })); dash.add(dm);
+function dashPos(px, py, z) { return V((px / DPX - 0.5) * DW, (0.5 - py / DPY) * DH, z); }
+var needleM = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.0085, 0.098).translate(0, 0.037, 0), basic({ color: 0xc23a22 }), 4); needleM.frustumCulled = false; dash.add(needleM);
+var needles = [0, 1, 2, 3].map(function (i) { return { v: 0, vel: 0, goal: 0, p: dashPos(dialX[i], dialY[i], 0.006), s: V(dialR[i] / 125, dialR[i] / 125, 1) }; });
+var lampM = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.088, 0.032), basic({}), 6); lampM.frustumCulled = false; dash.add(lampM);
+var lampOn = [0, 0, 0, 0, 0, 0], lampHue = [[0.93, 0.27, 0.17], [0.95, 0.62, 0.28], [0.93, 0.27, 0.17], [0.95, 0.78, 0.42], [0.95, 0.62, 0.28], [0.72, 0.86, 0.66]];
+for (var li = 0; li < 6; li++) { lampM.setMatrixAt(li, tmpM.makeTranslation(dashPos(86 + li * 124, 79, 0).x, dashPos(0, 79, 0).y, 0.004)); lampM.setColorAt(li, tmpC.setRGB(0.05, 0.05, 0.05)); }
+
+// chunky glowing buttons on both consoles
+(function () { var m = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.030, 0.034, 0.04, 14), basic({}), 4), P = [[-0.70, -0.755, -0.695, 1], [-0.80, -0.78, -0.575, 0], [0.70, -0.755, -0.695, 1], [0.80, -0.78, -0.575, 0]];
+  P.forEach(function (p, i) { m.setMatrixAt(i, tmpM.makeRotationX(0.42).setPosition(p[0], p[1], p[2])); m.setColorAt(i, p[3] ? tmpC.setRGB(0.76, 0.27, 0.18) : tmpC.setRGB(0.88, 0.81, 0.65)); }); m.frustumCulled = false; cockpit.add(m); })();
+
+// --- green status screen ---
+var crtTex = canvasTex(320, 240, function () {}); crtTex.generateMipmaps = false; crtTex.minFilter = THREE.LinearFilter;
+var crt = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.195), basic({ map: crtTex })); crt.position.set(-0.55, -0.585, -0.93);
+(function () { var e = new THREE.Euler(-0.50, 0.52, 0); crt.quaternion.setFromEuler(e); })(); cockpit.add(crt);
+function drawCRT() {
+  var g = crtTex.userData.g, hd = Math.round((((-rig.rotation.y / DEG) % 360) + 360) % 360), names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  g.fillStyle = '#1f2a24'; g.fillRect(0, 0, 320, 240); g.fillStyle = '#dfe6c8'; g.font = 'bold 25px Consolas,monospace'; g.textAlign = 'left';
+  g.fillText('HEADING ' + hd + ' ' + names[Math.round(hd / 45) % 8], 14, 36);
+  g.fillText('HOUSE   ' + Math.round(house.standing / house.total * 100) + '%', 14, 70); g.fillStyle = '#93a68c';
+  g.fillText('L-ARM   no signal', 14, 104); g.fillText('PISTON  stage 2', 14, 138);
+  if (settings.fps) { g.fillStyle = perf.fps > 0 && perf.fps < 55 ? '#e8a06a' : '#dfe6c8'; g.font = 'bold 40px Consolas,monospace'; g.fillText(perf.fps + ' fps', 14, 188);
+    g.fillStyle = '#93a68c'; g.font = 'bold 20px Consolas,monospace'; g.fillText('worst ' + perf.worst + 'ms  code ' + perf.js + 'ms', 14, 220); }
+  g.fillStyle = 'rgba(0,0,0,.22)'; for (var y = 0; y < 240; y += 4) g.fillRect(0, y, 320, 1.5); crtTex.needsUpdate = true;
+}
+
+// --- settings panel: point and pull the trigger ---
+var BTN = [ { id: 'minus', x: 24, y: 118, w: 104, h: 84 }, { id: 'plus', x: 384, y: 118, w: 104, h: 84 }, { id: 'vig', x: 24, y: 216, w: 226, h: 62 }, { id: 'fps', x: 262, y: 216, w: 226, h: 62 }, { id: 'time', x: 24, y: 288, w: 226, h: 62 }, { id: 'gfx', x: 262, y: 288, w: 226, h: 62 }, { id: 'look', x: 24, y: 360, w: 226, h: 62 }, { id: 'blur', x: 262, y: 360, w: 226, h: 62 }, { id: 'reset', x: 24, y: 432, w: 464, h: 62 } ];
+var panTex = canvasTex(512, 512, function () {}), panHover = '';
+var panel = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.36), basic({ map: panTex })); panel.position.set(-0.80, -0.395, -0.46); panel.quaternion.setFromEuler(new THREE.Euler(-0.40, 1.06, 0)); panel.translateZ(0.002); cockpit.add(panel);
+crt.translateZ(0.002);
+function drawPanel() {
+  var g = panTex.userData.g; g.fillStyle = '#39423a'; g.fillRect(0, 0, 512, 512); g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = '#e3d9bd'; g.font = 'bold 34px Arial'; g.fillText('Arm sensitivity', 256, 64);
+  BTN.forEach(function (b) { var hot = panHover === b.id; g.fillStyle = hot ? '#e3d9bd' : '#2b332c'; g.fillRect(b.x, b.y, b.w, b.h); g.strokeStyle = '#e3d9bd'; g.lineWidth = 3; g.strokeRect(b.x, b.y, b.w, b.h);
+    g.fillStyle = hot ? '#2b332c' : '#ece4cd'; g.font = 'bold ' + (b.w < 200 ? 60 : 30) + 'px Arial';
+    var t = b.id === 'minus' ? '-' : b.id === 'plus' ? '+' : b.id === 'vig' ? 'Vignette ' + (settings.vignette ? 'on' : 'off') : b.id === 'fps' ? 'FPS ' + (settings.fps ? 'on' : 'off') : b.id === 'gfx' ? 'GFX: ' + (settings.fancy ? 'fancy' : 'fast') : b.id === 'look' ? 'Look: ' + LOOKS[settings.look].name : b.id === 'blur' ? 'Blur ' + (settings.blur ? 'on' : 'off') : b.id === 'time' ? 'Time: ' + (settings.day ? 'day' : 'night') : 'Rebuild house';
+    g.fillText(t, b.x + b.w / 2, b.y + b.h / 2 + 2); });
+  for (var i = 0; i < 5; i++) { g.fillStyle = i < settings.sens ? '#e3d9bd' : '#4d584e'; g.fillRect(150 + i * 44, 188 - i * 13, 34, 14 + i * 13); }
+  g.textBaseline = 'alphabetic'; panTex.needsUpdate = true;
+}
+function doSetting(id) {
+  if (id === 'minus') settings.sens = Math.max(1, settings.sens - 1); if (id === 'plus') settings.sens = Math.min(5, settings.sens + 1);
+  if (id === 'vig') settings.vignette = !settings.vignette; if (id === 'fps') settings.fps = !settings.fps; if (id === 'time') { settings.day = !settings.day; setTime(settings.day); } if (id === 'gfx') { settings.fancy = !settings.fancy; setFancy(settings.fancy); } if (id === 'look') { settings.look = (settings.look + 1) % LOOKS.length; setLook(settings.look); } if (id === 'blur') settings.blur = !settings.blur; if (id === 'reset') rebuild();
+  saveSettings(); drawPanel(); drawCRT();
+}
+
+// --- wobbly bits: dog tags, a duck, and a control stick that copies your hand ---
+function bitMesh(g) { var m = new THREE.Mesh(g.build(), null), geo = m.geometry, c = geo.attributes.aCol, n = geo.attributes.normal, i;
+  for (i = 0; i < c.count; i++) { var k = 0.42 + 0.32 * n.getZ(i) + 0.16 * n.getY(i) - 0.12 * n.getX(i); k = clamp(k, 0.2, 1); c.setXYZ(i, c.getX(i) * k, c.getY(i) * k * 0.92, c.getZ(i) * k * 0.84); }
+  geo.setAttribute('color', c); m.material = basic({ vertexColors: true }); cockpit.add(m); return m; }
+var tags = bitMesh(new Geo().box(0, -0.06, 0, 0.004, 0.12, 0.004, { c: [0.8, 0.8, 0.8] }).box(0.006, -0.15, 0, 0.042, 0.066, 0.004, { c: [0.85, 0.87, 0.9] }).box(-0.01, -0.158, 0.006, 0.042, 0.066, 0.004, { c: [0.7, 0.72, 0.75] })); tags.position.set(0.42, 0.48, -0.78);
+var duckY = [1.15, 0.90, 0.36], body = bitMesh(new Geo().box(0, 0.026, 0, 0.062, 0.045, 0.08, { c: duckY, taper: [0.8, 1] }).box(0, 0.045, 0.045, 0.036, 0.03, 0.024, { c: duckY })); body.position.set(0.30, -0.66, -1.03); body.rotation.y = 2.7;
+var head = bitMesh(new Geo().box(0, 0.024, 0, 0.046, 0.044, 0.046, { c: duckY }).box(0, 0.018, -0.032, 0.03, 0.011, 0.024, { c: [1.4, 0.5, 0.1] }).box(0.018, 0.032, -0.0235, 0.009, 0.01, 0.002, { c: [0.02, 0.02, 0.02] }).box(-0.018, 0.032, -0.0235, 0.009, 0.01, 0.002, { c: [0.02, 0.02, 0.02] })); head.position.set(0.30, -0.615, -1.025);
+var stick = bitMesh(new Geo().box(0, 0.08, 0, 0.022, 0.16, 0.022, { c: [0.5, 0.5, 0.5] }).box(0, 0.19, 0, 0.042, 0.1, 0.048, { c: [0.2, 0.2, 0.21] }).box(0, 0.245, -0.005, 0.03, 0.014, 0.03, { c: [1.2, 0.2, 0.1] })); stick.position.set(0.93, -0.86, -0.50);
+var wob = { a: 0, va: 0, b: 0, vb: 0, h: 0, vh: 0 };
+function kick(p) {      // the ONLY thing an impact is allowed to shake. Never the camera.
+  wob.va += rnd(-2.6, 2.6) * p; wob.vb += rnd(1, 3) * p; wob.vh += rnd(3, 6) * p; needles.forEach(function (n) { n.vel += rnd(-5, 5) * p; });
+}
+
+// --- comfort vignette ---
+// A dark ring 2.4 m out. The cockpit is closer than that, so it stays visible: your eyes
+// keep a steady frame to hold on to while the outside edges fade out.
+var vigU = { value: 0 }, vig = new THREE.Mesh(new THREE.RingGeometry(0.8, 9, 40, 6), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { k: vigU },
+  vertexShader: 'varying float r; void main(){ r = length(position.xy)/2.4; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+  fragmentShader: 'uniform float k; varying float r; void main(){ float e = mix(1.5, 0.46, k); gl_FragColor = vec4(0.010,0.013,0.017, smoothstep(e, e+0.42, r)*min(k*3.0,1.0)); }' }));
+vig.position.z = -2.4; vig.renderOrder = 30; vig.frustumCulled = false; vig.visible = false; camera.add(vig);
+
+// aim marker: shows where the arm is heading, since it takes a while to get there
+var marker = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.26, 20), basic({ color: 0xfff3d6, transparent: true, opacity: 0.8, depthTest: false })); marker.renderOrder = 25; scene.add(marker);
+var dot = new THREE.Mesh(new THREE.CircleGeometry(0.008, 12), basic({ color: 0xffffff, depthTest: false, transparent: true })); dot.renderOrder = 31; dot.visible = false; cockpit.add(dot);
+
+var temp = 0.25, alarmT = 0;
+function updateCockpit(dt) {
+  var i, near = false, prox = Math.max(Math.abs(rig.position.x) - 5, 0), pz = Math.max(Math.abs(rig.position.z) - 4, 0); near = prox * prox + pz * pz < 36 && house.standing > 20;
+  temp += ((0.22 + arm.work * 0.62 + (Math.abs(walkState.speed) > 1 ? 0.08 : 0)) - temp) * dt * (arm.work > 0.4 ? 0.12 : 0.07);
+  needles[0].goal = Math.abs(walkState.speed) / T.WALK * 0.62; needles[1].goal = 0.82 - arm.work * 0.6; needles[2].goal = arm.strain * 0.95; needles[3].goal = temp;
+  var blink = Math.sin(state.time * 5) > 0;
+  lampOn[5] = Math.max(0, lampOn[5] - dt);
+  var on = [Math.sin(state.time * 2.4) > -0.2, arm.strain > 0.55, temp > 0.68 && blink, near && blink, needles[1].goal < 0.36, lampOn[5] > 0];
+  for (i = 0; i < 6; i++) { var h = lampHue[i], k = on[i] ? 1 : 0.22; lampM.setColorAt(i, tmpC.setRGB(h[0] * k, h[1] * k, h[2] * k)); } lampM.instanceColor.needsUpdate = true;
+  alarmT += dt * 4; var want = (arm.strain > 0.7 ? 0.65 : 0) + (on[2] ? 0.5 : 0) + (on[0] ? 0.04 : 0); state.alarm += (want - state.alarm) * Math.min(1, dt * 7); uAlarm.value = state.alarm;
+  for (i = 0; i < 4; i++) { var n = needles[i]; n.vel += ((n.goal - n.v) * 90 - n.vel * 9) * dt; n.v = clamp(n.v + n.vel * dt, -0.03, 1.03);
+    tq.setFromAxisAngle(tv.set(0, 0, 1), (135 - n.v * 270) * DEG); needleM.setMatrixAt(i, tmpM.compose(n.p, tq, n.s)); } needleM.instanceMatrix.needsUpdate = true;
+  wob.va += (-wob.a * 38 - wob.va * 1.5) * dt; wob.a += wob.va * dt; wob.vb += (-wob.b * 38 - wob.vb * 1.5) * dt; wob.b += wob.vb * dt; wob.vh += (-wob.h * 240 - wob.vh * 3.2) * dt; wob.h += wob.vh * dt;
+  tags.rotation.set(clamp(wob.b, -1, 1), 0, clamp(wob.a, -1, 1)); head.rotation.set(clamp(wob.h, -0.5, 0.5), 2.7, clamp(wob.h * 0.5, -0.3, 0.3));
+  stick.rotation.set(clamp(-arm.aimPitch * 0.4, -0.5, 0.5) * -1, 0, clamp(-arm.aimYaw * 0.4, -0.5, 0.5));
+}
+
+// =====================================================================
+// 12. INPUT
+// =====================================================================
+var keys = {}, look = { yaw: 0.05, pitch: -0.22 };        // laptop aim
+var controller = renderer.xr.getController(0), source = null;
+controller.addEventListener('selectstart', function () { trigger(); });
+controller.addEventListener('connected', function (e) { source = e.data; }); controller.addEventListener('disconnected', function () { source = null; });
+seat.add(controller);
+function trigger() { if (state.started && panHover) doSetting(panHover); }      // stage 2 puts the piston punch here
+
+var pad = { x: 0, y: 0 }, turnReady = true;
+function pollPad() {
+  inp.walk = 0; var gp = source && source.gamepad; if (!gp) return;
+  var ax = gp.axes || []; pad.x = ax.length >= 2 ? ax[0] : 0; pad.y = ax.length >= 2 ? ax[1] : 0;
+  if (ax.length >= 4 && pad.x === 0 && pad.y === 0) { pad.x = ax[2]; pad.y = ax[3]; }
+  var X = Math.abs(pad.x), Y = Math.abs(pad.y);
+  // Whichever direction is stronger wins, so walking forward with a wonky thumb won't turn you
+  if (X > 0.62 && X > Y * 1.3) { if (turnReady) { snapTurn(pad.x < 0 ? 1 : -1); turnReady = false; } }
+  else { if (X < 0.4) turnReady = true; if (Y > 0.25) inp.walk = -Math.sign(pad.y) * clamp((Y - 0.2) / 0.5, 0, 1); }
+}
+var rayO = V(0, 0, 0), rayD = V(0, 0, -1), cq = new THREE.Quaternion(), rq = new THREE.Quaternion();
+function readAim() {
+  if (state.vr) {
+    controller.updateWorldMatrix(true, false); rayO.setFromMatrixPosition(controller.matrixWorld);
+    controller.matrixWorld.decompose(tv, cq, tv2); rq.copy(rig.quaternion).conjugate(); cq.premultiply(rq);       // controller angle relative to the mech
+    rayO.sub(rig.position).applyQuaternion(rq); rayD.set(0, 0, -1).applyQuaternion(cq);
+    tv.set(1, 0, 0).applyQuaternion(cq); arm.aimRoll = clamp(Math.asin(clamp(tv.y, -1, 1)), -1.2, 1.2);
+  } else { rayO.set(0, 0, 0); dirFrom(look.yaw, look.pitch, rayD); arm.aimRoll = 0; }
+  // pointing at the settings panel? then the arm waits where it is
+  var hit = '', inside = false; tv.copy(rayO).sub(panel.position); tv2.set(0, 0, 1).applyQuaternion(panel.quaternion);
+  var dn = rayD.dot(tv2), t = dn < -0.05 ? -tv.dot(tv2) / dn : -1;
+  if (t > 0) { tv.copy(rayO).addScaledVector(rayD, t); dot.position.copy(tv).addScaledVector(tv2, 0.004); dot.quaternion.copy(panel.quaternion);
+    tv.sub(panel.position).applyQuaternion(tq.copy(panel.quaternion).conjugate()); inside = Math.abs(tv.x) < 0.2 && Math.abs(tv.y) < 0.2;
+    if (inside) { var px = (tv.x / 0.36 + 0.5) * 512, py = (0.5 - tv.y / 0.36) * 512; BTN.forEach(function (b) { if (px > b.x && px < b.x + b.w && py > b.y && py < b.y + b.h) hit = b.id; }); } }
+  dot.visible = inside; marker.visible = state.started && !inside; if (hit !== panHover) { panHover = hit; drawPanel(); }
+  if (!inside && state.started) { arm.aimYaw = Math.atan2(rayD.x, -rayD.z); arm.aimPitch = Math.asin(clamp(rayD.y, -1, 1));
+    if (arm.aimYaw < -2.4) arm.aimYaw = 1.75; }       // pointing behind you over the left shoulder
+}
+document.addEventListener('keydown', function (e) {
+  var k = e.key.toLowerCase(); if (keys[k]) return; keys[k] = true; if (!state.started || state.vr) return;
+  if (k === 'a' || k === 'arrowleft') snapTurn(1); if (k === 'd' || k === 'arrowright') snapTurn(-1);
+  if (k === 'r') doSetting('reset'); if (k === 'v') doSetting('vig'); if (k === 'n') doSetting('time'); if (k === 'g') doSetting('gfx'); if (k === 'c') doSetting('look'); if (k === 'b') doSetting('blur'); if (k === '[') doSetting('minus'); if (k === ']') doSetting('plus');
+  if (k === 'escape' && !document.pointerLockElement) pause();
+});
+document.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('blur', function () { keys = {}; });
+var cv = renderer.domElement, dragging = false, hadLock = false;
+function moveLook(dx, dy) { look.yaw = clamp(look.yaw + dx * 0.0024, -1.5, 1.6); look.pitch = clamp(look.pitch - dy * 0.0024, -1.2, 0.8); }
+document.addEventListener('mousemove', function (e) { if (state.started && !state.vr && (document.pointerLockElement === cv || dragging)) moveLook(e.movementX || 0, e.movementY || 0); });
+cv.addEventListener('mousedown', function () { if (state.started && !state.vr) { dragging = true; trigger(); if (document.pointerLockElement !== cv) lock(); } });
+document.addEventListener('mouseup', function () { dragging = false; });
+function lock() { try { var p = cv.requestPointerLock(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }      // if it's refused, dragging still works
+document.addEventListener('pointerlockchange', function () { if (document.pointerLockElement === cv) hadLock = true; else if (hadLock && !state.vr) { hadLock = false; pause(); } });
+
+// =====================================================================
+// 13. START / STOP / VR
+// =====================================================================
+$('helpBtn').onclick = function () { var h = $('help'); h.style.display = h.style.display === 'block' ? 'none' : 'block'; };
+function pause() { state.started = false; dragging = false; $('overlay').style.display = 'flex'; $('deskBtn').textContent = 'Resume'; }
+function begin() { state.started = true; $('overlay').style.display = 'none'; perf.reset(); }
+$('deskBtn').onclick = function () { begin(); lock(); };
+$('vrBtn').onclick = function () {
+  setStatus('Starting VR...');
+  navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] }).then(function (s) {
+    s.addEventListener('end', function () { state.vr = false; source = null; state.foveated = false; seat.rotation.y = 0; pause(); setStatus('VR closed.');
+      setTimeout(function () { renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5)); renderer.setSize(window.innerWidth, window.innerHeight); camera.fov = 74; camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); }, 60); });
+    return renderer.xr.setSession(s).then(function () { state.vr = true; state.needCentre = true; camera.rotation.set(0, 0, 0); camera.position.set(0, 0, 0); begin();
+      var rs = renderer.xr.getReferenceSpace(); if (rs && rs.addEventListener) rs.addEventListener('reset', function () { state.needCentre = true; }); });   // holding the Oculus button re-centres
+  }).catch(function (e) { setStatus('Could not start VR: ' + (e && e.message ? e.message : e)); });
+};
+(function () {
+  if (!navigator.xr) { setStatus(window.isSecureContext ? 'No VR in this browser, laptop mode works.' : 'VR needs an https:// address. Laptop mode works.'); return; }
+  (navigator.xr.isSessionSupported ? navigator.xr.isSessionSupported('immersive-vr') : navigator.xr.supportsSession('immersive-vr').then(function () { return true; }))
+    .then(function (ok) { if (ok) $('vrBtn').style.display = 'block'; setStatus(ok ? 'Headset ready.' : 'No headset found, laptop mode works.'); })
+    .catch(function () { $('vrBtn').style.display = 'block'; setStatus('Could not check for a headset. Try Enter VR anyway.'); });
+})();
+function centreSeat(frame) {
+  try { var pose = frame.getViewerPose(renderer.xr.getReferenceSpace()); if (!pose) return; var o = pose.transform.orientation;
+    tv.set(0, 0, -1).applyQuaternion(tq.set(o.x, o.y, o.z, o.w)); if (Math.abs(tv.y) < 0.97) seat.rotation.y = -Math.atan2(-tv.x, -tv.z); state.needCentre = false; } catch (e) { state.needCentre = false; }
+}
+
+// =====================================================================
+// 14. FPS COUNTER
+// "worst" is the longest single frame in the last half second. At 60 fps every frame has to
+// finish inside 16.7 ms. "code" is just the JavaScript part: if code is small but fps is low,
+// the GPU is the slow one.
+// =====================================================================
+var perf = { fps: 0, worst: 0, js: 0, n: 0, t: 0, w: 0, j: 0, reset: function () { this.n = this.t = this.w = this.j = 0; } };
+function perfTick(real, js) {
+  perf.n++; perf.t += real; perf.w = Math.max(perf.w, real); perf.j += js;
+  if (perf.t < 0.5) return;
+  perf.fps = Math.round(perf.n / perf.t); perf.worst = Math.round(perf.w * 1000); perf.js = (perf.j / perf.n).toFixed(1); perf.reset(); drawCRT();
+  var el = $('fps'); el.style.display = settings.fps && !state.vr && state.started ? 'block' : 'none';
+  el.textContent = perf.fps + ' fps  worst ' + perf.worst + 'ms  code ' + perf.js + 'ms\n' + perf.calls + ' draw calls  ' + Math.round(perf.tris / 1000) + 'k triangles  ' + moving.length + ' moving';
+}
+
+// =====================================================================
+// 15. THE LOOP
+// =====================================================================
+var lightDir = V(0, -0.2, -1), gaze = V(0, 0, -1), lastT = 0;
+function step(dt) {                     // one slice of game time
+  state.time += dt; updateWalk(dt); updateArm(dt); updateBreaking(dt); updateDust(dt); updateStorm(dt); trail.update(dt); post.dt = dt;
+}
+function frameUpdate(real, frame) {
+  if (state.vr) { if (state.needCentre && frame) centreSeat(frame); pollPad();
+    if (!state.foveated && renderer.xr.getSession()) { try { var bl = renderer.xr.getSession().renderState.baseLayer;      // blurrier lens edges you can't see anyway = free speed
+      if (bl) { state.foveated = true; U.uH.value = bl.framebufferHeight / 2; if ('fixedFoveation' in bl) bl.fixedFoveation = 0.6; } } catch (e) { state.foveated = true; } }
+  } else { inp.walk = (keys.w || keys.arrowup ? 1 : 0) - (keys.s || keys.arrowdown ? 1 : 0); U.uH.value = renderer.domElement.height / 2;
+    if (!state.started) { look.yaw = 0.05 + Math.sin(state.time * 0.13) * 0.22; look.pitch = -0.2; arm.aimYaw = 0.5; arm.aimPitch = -0.1; }
+    camera.rotation.set(look.pitch * 0.85, -look.yaw * 0.72, 0); }      // your head turns a bit less than your aim, so the fist isn't always dead centre
+  scene.updateMatrixWorld(); readAim();
+  var dt = Math.min(real, 0.05); step(dt); updateCockpit(dt);
+  // searchlight follows your gaze, slightly behind
+  if (state.vr) { var e = renderer.xr.getCamera(camera).matrixWorld.elements; gaze.set(-e[8], -e[9], -e[10]); } else { gaze.set(0, 0, -1).applyEuler(camera.rotation).applyQuaternion(rig.quaternion); }
+  if (gaze.lengthSq() > 0.5) lightDir.lerp(gaze, 1 - Math.exp(-dt * 6)).normalize();
+  U.uLD.value.copy(lightDir); U.uLP.value.set(0, 1.5, -0.6).applyQuaternion(rig.quaternion).add(rig.position); sky.position.copy(rig.position); updateShadows();
+  marker.position.copy(aimPoint); marker.lookAt(rig.position);
+  turnBlink = Math.max(0, turnBlink - dt); var vk = settings.vignette && state.started ? Math.max(clamp(Math.abs(walkState.speed) / T.WALK, 0, 1) * 0.72, turnBlink > 0 ? 1 : 0) : 0;
+  vigU.value += (vk - vigU.value) * Math.min(1, dt * (vk > vigU.value ? 12 : 5)); vig.visible = vigU.value > 0.02;
+  for (var i = 0; i < pools.length; i++) pools[i].flush();
+}
+drawPanel(); drawCRT(); rebuild(); setTime(settings.day); setFancy(settings.fancy); setLook(settings.look);
+function loop(now, frame) {
+  var real = lastT ? (now - lastT) / 1000 : 0.016; lastT = now; var t0 = performance.now();
+  renderer.info.reset(); frameUpdate(Math.max(real, 0.001), frame); draw();
+  perf.calls = renderer.info.render.calls; perf.tris = renderer.info.render.triangles; perfTick(real, performance.now() - t0);
+}
+renderer.setAnimationLoop(loop);
+
+// Debug handle: open the browser console on the laptop and type ONEARM
+window.ONEARM = { T: T, state: state, arm: arm, rig: rig, house: house, moving: moving, slabs: slabs, heap: heap, hurt: hurt, piles: piles, props: props, settings: settings, look: look, inp: inp, keys: keys, perf: perf,
+  walkState: walkState, camera: camera, renderer: renderer, scene: scene, begin: begin, rebuild: rebuild, snapTurn: snapTurn, frame: frameUpdate, loop: loop, draw: draw, trail: trail, post: post, breakChunk: breakChunk, needles: needles, panel: function () { return panHover; }, seat: seat };
+})();
+</script>
+</body>
+</html>
