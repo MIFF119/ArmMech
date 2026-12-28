@@ -31,9 +31,9 @@
   </div>
   <div id="status">Loading...</div>
   <div id="help">
-    <b>Oculus Go:</b> point the controller to aim the arm. Thumb up or down on the pad walks, left or right turns.
+    <b>Oculus Go:</b> point the controller to aim the arm. Thumb up or down on the pad walks, left or right turns, click the pad to stomp. Hold the trigger near a person to grab them, swing and let go to throw.
     Swing through the house to break it. Point at the yellow panel on your left and pull the trigger to change settings.<br>
-    <b>Laptop:</b> mouse aims, W/S walk, A/D turn, click the left panel for settings. R rebuilds the house, N day or night, G graphics, C colour look, B motion blur, V vignette, [ and ] arm sensitivity, Esc pauses.
+    <b>Laptop:</b> mouse aims, W/S walk, A/D turn, hold the mouse button to grab, let go to throw, Space stomps, click the left panel for settings. R resets everything, X blood, N day or night, G graphics, C colour look, B motion blur, V vignette, [ and ] arm sensitivity, Esc pauses.
   </div>
 </div>
 
@@ -83,7 +83,7 @@ var SENS = [                       // arm sensitivity 1..5
   { speed: 0.6, gain: 1.0 }, { speed: 0.8, gain: 1.0 }, { speed: 1.0, gain: 1.0 },
   { speed: 1.35, gain: 1.15 }, { speed: 1.75, gain: 1.3 }   // gain = small wrist move, bigger arm move
 ];
-var settings = { sens: 3, vignette: true, fps: true, day: true, fancy: true, look: 0, blur: true };
+var settings = { sens: 3, vignette: true, fps: true, day: true, fancy: true, look: 0, blur: true, blood: true };
 try { var sv = JSON.parse(localStorage.getItem('onearm') || '{}');
   if (sv.sens >= 1 && sv.sens <= 5) settings.sens = Math.round(sv.sens);
   if (typeof sv.vignette === 'boolean') settings.vignette = sv.vignette;
@@ -91,6 +91,7 @@ try { var sv = JSON.parse(localStorage.getItem('onearm') || '{}');
   if (typeof sv.day === 'boolean') settings.day = sv.day;
   if (typeof sv.fancy === 'boolean') settings.fancy = sv.fancy;
   if (typeof sv.blur === 'boolean') settings.blur = sv.blur;
+  if (typeof sv.blood === 'boolean') settings.blood = sv.blood;
   if (sv.look >= 0 && sv.look <= 4) settings.look = Math.round(sv.look);
 } catch (e) {}
 function saveSettings() { try { localStorage.setItem('onearm', JSON.stringify(settings)); } catch (e) {} }
@@ -425,7 +426,7 @@ var groundTex, groundMesh;
     R(-80, 13.2, 80, 13.45, '#a5a298'); R(-80, 20.55, 80, 20.8, '#a5a298');       // kerbs
     for (i = -80; i < 80; i += 4) R(i, 16.92, i + 2, 17.08, '#e4dcc4');
     for (i = -80; i < 80; i += 1.6) { R(i, 11.6, i + 0.06, 13.2, '#a0978a'); R(i, 20.8, i + 0.06, 22.2, '#a0978a'); }
-    R(6.6, -2, 10, 13.2, '#a59c8d'); R(-1.7, 4, -0.3, 11.6, '#d6c6a4');           // drive and front path
+    R(6.6, -2, 10, 13.2, '#a59c8d'); R(-1.7, 4, -0.3, 11.6, '#d6c6a4'); R(20.6, -6.4, 35.4, 6.4, '#b3a687'); R(21, -6, 35, 6, '#dccfae');           // drive and front path
     for (i = 0; i < 60; i++) { g.globalAlpha = srnd(0.03, 0.1); var rx = srnd(-80, 78), rz = srnd(13.4, 20); R(rx, rz, rx + srnd(0.2, 3), rz + srnd(0.1, 0.5), srnd(0, 1) < 0.7 ? '#1d1e20' : '#77797b'); }
     g.globalAlpha = 1;
     if (night) LAMPS.forEach(function (l) {                                                  // lamp light is painted on, so it costs nothing
@@ -493,7 +494,7 @@ var scatter = (function () {
   var HEAD = ['attribute vec2 aCell; uniform float uN; uniform float uS; uniform vec3 uRig; uniform float uTime; uniform vec3 uLo; uniform vec3 uHi; uniform vec3 uSun; uniform vec3 uSunD; uniform float uDay; varying vec3 vC; varying vec3 vW; varying vec3 vN;',
     'vec4 hash(vec2 p){ vec4 q = fract(vec4(p.xyx, p.y)*vec4(0.1031,0.1030,0.0973,0.1099)); q += dot(q, q.wzxy + 33.33); return fract((q.xxyz + q.yzzw)*q.zywx); }',
     'float box2(vec2 p, vec2 a, vec2 b){ vec2 s = step(a,p)*step(p,b); return s.x*s.y; }',
-    'float grows(vec2 p){ return 1.0 - max(max(box2(p,vec2(-999.0,11.2),vec2(999.0,22.6)), box2(p,vec2(-5.8,-4.8),vec2(5.8,4.8))), max(box2(p,vec2(-2.0,4.0),vec2(0.0,11.7)), box2(p,vec2(6.3,-2.4),vec2(10.3,13.4)))); }',   // not on the road, house, path or drive
+    'float grows(vec2 p){ return (1.0 - box2(p,vec2(20.3,-6.7),vec2(35.7,6.7))) * (1.0 - max(max(box2(p,vec2(-999.0,11.2),vec2(999.0,22.6)), box2(p,vec2(-5.8,-4.8),vec2(5.8,4.8))), max(box2(p,vec2(-2.0,4.0),vec2(0.0,11.7)), box2(p,vec2(6.3,-2.4),vec2(10.3,13.4))))); }',   // not on the road, house, path or drive
     'void main(){ float span = uN*uS; vec2 c = mod(aCell*uS - uRig.xz, span) - span*0.5 + uRig.xz; vec2 id = floor(c/uS + 0.5); vec4 h = hash(id + 200.0), k = hash(id + 517.0);',
     '  vec2 at = (id + (h.xy-0.5)*0.95)*uS; float far = length(at - uRig.xz), size = grows(at)*(1.0 - smoothstep(span*0.36, span*0.49, far));',
     '  float a = h.z*6.283; mat2 R = mat2(cos(a), sin(a), -sin(a), cos(a)); vec3 p = position; vec3 n = normal;'].join('\n');
@@ -537,13 +538,13 @@ var clouds = (function () { var g = new Geo(), i, j; for (i = 0; i < 9; i++) { v
 var SX = -0.6, SZ = -0.667;
 function shadowMat() { return new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
   vertexShader: 'void main(){ vec4 p = vec4(position,1.0);\n#ifdef USE_INSTANCING\n p = instanceMatrix*p;\n#endif\n gl_Position = projectionMatrix*modelViewMatrix*p; }', fragmentShader: 'void main(){ gl_FragColor = vec4(0.10,0.12,0.17,0.34); }' }); }
-var blobs = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 14).rotateX(-Math.PI / 2), shadowMat(), 16); blobs.frustumCulled = false; blobs.renderOrder = 10; scene.add(blobs);
+var blobs = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 14).rotateX(-Math.PI / 2), shadowMat(), 24); blobs.frustumCulled = false; blobs.renderOrder = 10; scene.add(blobs);
 var hShade = new THREE.Mesh(new THREE.BufferGeometry(), shadowMat()), hShadeAt = -1; hShade.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(18), 3)); hShade.geometry.setIndex([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5]); hShade.frustumCulled = false; hShade.renderOrder = 10; scene.add(hShade);
 function updateShadows() {
   blobs.visible = hShade.visible = settings.day; if (!settings.day) return;
   var n = 0, i, p; function blob(x, h, z, rx, rz) { blobs.setMatrixAt(n++, tmpM.makeScale(rx, 1, rz).setPosition(x + h * SX, 0.035 + n * 0.001, z + h * SZ)); }
   for (i = 0; i < props.length; i++) { p = props[i]; if (p.kind === 'tree') { if (p.down) blob(0, 0, 0, 0, 0); else blob(p.x, 5, p.z, 3.5, 3.5); } else if (p.kind === 'car') { var side = Math.abs(Math.sin(p.yaw)) > 0.5; blob(p.x, 0.5, p.z, side ? 2.9 : 1.5, side ? 1.5 : 2.9); } }
-  blob(rig.position.x, 11, rig.position.z, 3.6, 3.6); blob(arm.tip.x, arm.tip.y, arm.tip.z, 1.7, 1.7); blob(arm.elbow.x, arm.elbow.y, arm.elbow.z, 1.3, 1.3);
+  blob(rig.position.x, 11, rig.position.z, 3.6, 3.6); blob(arm.tip.x, arm.tip.y, arm.tip.z, 1.7, 1.7); for (i = 0; i < people.length; i++) if (people[i].mode !== 'gone' && people[i].mode !== 'flat') blob(people[i].P[2].x, people[i].P[2].y, people[i].P[2].z, 0.62, 0.62); blob(arm.elbow.x, arm.elbow.y, arm.elbow.z, 1.3, 1.3);
   blobs.count = n; blobs.instanceMatrix.needsUpdate = true;
   var k = clamp((house.standing / house.total - 0.15) / 0.7, 0, 1) * 6; if (Math.abs(k - hShadeAt) > 0.05) { hShadeAt = k; var a = SX * k, b = SZ * k;
     [[5.3, 4.3], [5.3, -4.3], [5.3 + a, -4.3 + b], [-5.3 + a, -4.3 + b], [-5.3 + a, 4.3 + b], [-5.3, 4.3]].forEach(function (c, j) { hShade.geometry.attributes.position.setXYZ(j, c[0], 0.03, c[1]); }); hShade.geometry.attributes.position.needsUpdate = true; }
@@ -769,7 +770,7 @@ scene.add(fixed);
 // --- things on the ground that just get flattened. They make you feel BIG. ---
 var props = [], PROP = {
   fence: { r: 1.0, h: [1, 0.6, 0.1], pool: new Pool(function () { var g = new Geo(); for (var i = 0; i < 6; i++) g.box(-0.83 + i * 0.333, 0.55, 0, 0.2, 1.1, 0.05, { c: [0.90, 0.86, 0.76] });
-    return g.box(0, 0.3, -0.05, 2, 0.1, 0.06, { c: [0.80, 0.75, 0.64] }).box(0, 0.85, -0.05, 2, 0.1, 0.06, { c: [0.80, 0.75, 0.64] }).build(); }(), 46, false) },
+    return g.box(0, 0.3, -0.05, 2, 0.1, 0.06, { c: [0.80, 0.75, 0.64] }).box(0, 0.85, -0.05, 2, 0.1, 0.06, { c: [0.80, 0.75, 0.64] }).build(); }(), 76, false) },
   car: { r: 2.0, h: [0.95, 0.75, 2.1], pool: new Pool(function () { var g = new Geo(), c = [0.42, 0.56, 0.54], w = [0.06, 0.06, 0.07];
     g.box(0, 0.62, 0, 1.75, 0.55, 4.2, { c: c, m: [0.24, 0] }).box(0, 1.1, 0.25, 1.5, 0.5, 2.1, { c: [0.10, 0.13, 0.16], glow: -1 }).box(0, 1.38, 0.25, 1.42, 0.07, 1.9, { c: c, m: [0.24, 0] });
     [[-0.8, -1.3], [0.8, -1.3], [-0.8, 1.3], [0.8, 1.3]].forEach(function (p) { g.box(p[0], 0.33, p[1], 0.24, 0.62, 0.62, { c: w }); });
@@ -786,11 +787,13 @@ function addProp(kind, x, z, yaw) {
   var P = PROP[kind], p = { kind: kind, P: P, i: P.pool.used++, x: x, z: z, yaw: yaw || 0, down: 0, t: 0, dir: V(1, 0, 0), halo: -1 };
   props.push(p); return p;
 }
-var TREES = [[-12, 3, 0], [13, 0, 1], [-10.5, -10, 2], [11, -12, 0], [-24, 7, 1], [24, 4, 0], [-22, 27, 2], [20, 28, 0], [3, -15, 0], [-32, -8, 0]], LEAF = [[0.47, 0.57, 0.27], [0.76, 0.43, 0.22], [0.35, 0.49, 0.30]];
+var TREES = [[-12, 3, 0], [13, 0, 1], [-10.5, -10, 2], [11, -12, 0], [-24, 7, 1], [39, -9, 0], [-22, 27, 2], [20, 28, 0], [3, -15, 0], [-32, -8, 0]], LEAF = [[0.47, 0.57, 0.27], [0.76, 0.43, 0.22], [0.35, 0.49, 0.30]];
 TREES.forEach(function (t, i) { var p = addProp('tree', t[0], t[1], i * 1.7); PROP.tree.pool.paint(p.i, LEAF[t[2]][0], LEAF[t[2]][1], LEAF[t[2]][2]); });
 LAMPS.forEach(function (l, i) { var p = addProp('lamp', l[0], l[1], l[2]); p.halo = T.MAX_DUST + i; });
 (function () { var i;
   for (i = -8; i < 8; i++) { var x = i * 2 + 1; if (x > 6 && x < 10.5 || x === -1) continue; addProp('fence', x, 10.4, 0); }
+  for (i = 0; i < 7; i++) { addProp('fence', 22 + i * 2, 6.2, 0); addProp('fence', 22 + i * 2, -6.2, 0); }      // the people pen
+  for (i = 0; i < 6; i++) { addProp('fence', 20.8, 5 - i * 2, Math.PI / 2); addProp('fence', 35.2, 5 - i * 2, Math.PI / 2); }
   for (i = 0; i < 10; i++) { addProp('fence', -16, 9.4 - i * 2, Math.PI / 2); addProp('fence', 16, 9.4 - i * 2, Math.PI / 2); }
   addProp('car', 8.3, 4.6, 0.04); addProp('car', -11, 14.6, Math.PI / 2 + 0.03);
   addProp('bin', 5.9, 9.4, 0.2); addProp('bin', 5.2, 9.5, -0.1);
@@ -822,7 +825,7 @@ var chipPool = new Pool(new Geo().box(0, 0, 0, 0.52, 0.26, 0.3, { c: [1, 1, 1], 
 for (var ci = 0; ci < T.MAX_CHIPS; ci++) chips.push({ on: false, p: V(0,0,0), v: V(0,0,0), q: new THREE.Quaternion(), w: V(0,0,0), t: 0, s: 1 });
 function chip(at, r, g, b, speed) {
   var c = chips[chipNext], i = chipNext; chipNext = (chipNext + 1) % T.MAX_CHIPS;
-  c.on = true; c.flat = false; c.t = rnd(2.8, 6); c.p.copy(at).add(tv4.set(rnd(-0.8, 0.8), rnd(-0.5, 0.5), rnd(-0.8, 0.8)));
+  c.on = true; c.flat = false; c.red = false; c.t = rnd(2.8, 6); c.p.copy(at).add(tv4.set(rnd(-0.8, 0.8), rnd(-0.5, 0.5), rnd(-0.8, 0.8)));
   c.v.set(rnd(-1, 1), rnd(0.2, 1.5), rnd(-1, 1)).multiplyScalar(speed); c.w.set(rnd(-7, 7), rnd(-7, 7), rnd(-7, 7));
   c.q.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1), 1).normalize(); c.s = rnd(0.45, 1.5); chipPool.paint(i, r, g, b); return c;
 }
@@ -1016,21 +1019,22 @@ function updateBreaking(dt) {
   for (i = 0; i < T.MAX_CHIPS; i++) { c = chips[i]; if (!c.on) continue; c.t -= dt;
     if (c.t <= 0) { c.on = false; chipPool.mat(i, HIDE); continue; }
     if (!c.flat) { c.v.y -= 9.8 * dt; c.p.addScaledVector(c.v, dt); spin(c.q, c.w, dt); var gy = groundAt(c.p.x, c.p.z) + 0.1;
-      if (c.p.y < gy) { c.p.y = gy; if (c.v.y < -2.2) { c.v.y *= -0.32; c.v.x *= 0.6; c.v.z *= 0.6; c.w.multiplyScalar(0.6); } else { c.v.set(0, 0, 0); c.flat = true; } } }      // bounce, then stop
+      if (c.p.y < gy) { c.p.y = gy; if (c.v.y < -2.2) { c.v.y *= -0.32; c.v.x *= 0.6; c.v.z *= 0.6; c.w.multiplyScalar(0.6); } else { c.v.set(0, 0, 0); c.flat = true; if (c.red && Math.random() < 0.3) splat(c.p.x, c.p.z, rnd(0.12, 0.3)); } } }      // bounce, then stop
     var s = c.s * Math.min(1, c.t * 2); chipPool.mat(i, smear(tmpM.compose(c.p, c.q, scl.set(s, s, s)), c.v)); }
   for (i = 0; i < piles.length; i++) { var p = piles[i], hh = heap[cell(p.x, p.z)]; if (p.goal - p.s < 0.01 && Math.abs(hh - p.h) < 0.01) continue; p.s += (p.goal - p.s) * Math.min(1, dt * 4); p.h += (hh - p.h) * Math.min(1, dt * 4);
     tq.setFromAxisAngle(UP, p.yaw); pilePool.set(i, tv.set(p.x, slabBase(p.x, p.z) + p.h * 0.3, p.z), tq, scl.set(p.s, p.s * 0.8 + p.h * 0.95, p.s)); }
   for (i = 0; i < props.length; i++) { p = props[i]; if (p.down && p.t < 1) { p.t += dt; drawProp(p); } }
 }
+var people = [], grip = { on: false, who: null }, stomp = { t: -1, x: 0.8, z: 6.4 };
 var house = makeHouse(0, 0, 0, [0.95, 0.87, 0.72], [0.64, 0.42, 0.34]);
-function rebuild() { clearRubble(); resetHouse(house); resetProps(); }
+function rebuild() { clearRubble(); resetHouse(house); resetProps(); resetPeople(); }
 
 // =====================================================================
 // 9. THE ARM AND LEGS
 // =====================================================================
 var STEEL = [0.36, 0.38, 0.40], DARK = [0.17, 0.18, 0.20], YEL = [0.84, 0.35, 0.20], RUST = [0.42, 0.27, 0.18];
 function metal(c, extra) { var o = { c: c, q: Q_METAL }; for (var k in extra) o[k] = extra[k]; return o; }
-var L1 = 6.4, L2 = 8.0;                         // upper arm, forearm + fist
+var L1 = 6.4, L2A = 8.0;                         // upper arm, forearm + fist
 function worldMesh(g) { var m = new THREE.Mesh(g.build(), worldMat(atlas)); m.frustumCulled = false; m.renderOrder = 1; scene.add(m); return m; }
 var GUN = [0.55, 0.59, 0.52], INK = [0.24, 0.26, 0.25];
 function paintO(c) { return { c: c, m: PAINT }; }
@@ -1048,7 +1052,7 @@ var fingerPool = new Pool(new Geo().box(0, 0, -0.5, 1, 1, 0.94, { c: [1, 1, 1], 
 var FINGERS = [[-0.92, 1.0], [-0.31, 1.1], [0.31, 1.05], [0.92, 0.9]], hand = { curl: 0.3 }, fq = new THREE.Quaternion(), fe = new THREE.Euler(), fp = V(0, 0, 0), fs = V(1, 1, 1), hx = new THREE.Quaternion();
 function poseHand(dt, speed, hitting) {
   // relaxed and open when still, clenches into a fist when it's moving fast or hitting something
-  var want = hitting ? 1 : clamp((speed - 2.5) / 7, 0, 1); hand.curl += (want - hand.curl) * Math.min(1, dt * (want > hand.curl ? 9 : 2.6));
+  var want = grip.who ? 0.62 : grip.on ? 0 : hitting ? 1 : clamp((speed - 2.5) / 7, 0, 1); hand.curl += (want - hand.curl) * Math.min(1, dt * (want > hand.curl ? 9 : 2.6));
   var n = 0, f, j, c = hand.curl, H = fist.quaternion;
   function seg(w, len) { fingerPool.set(n++, fp, hx.copy(H).multiply(fq), fs.set(w, w, len)); }
   function world(x, y, z) { fp.set(x, y, z).applyQuaternion(H).add(fist.position); }
@@ -1062,23 +1066,29 @@ function poseHand(dt, speed, hitting) {
   tv3.set(0, 0, -1).applyQuaternion(fq); world(-1.45 + tv3.x, -0.12 + tv3.y, 0.6 + tv3.z); fe.set(-0.45 - c * 0.5, 0.2 - c * 1.3, 0, 'YXZ'); fq.setFromEuler(fe); seg(0.46, 0.9);
 }
 var piston = worldMesh(new Geo().box(0, 0, -0.5, 0.26, 0.26, 1, { c: [0.80, 0.81, 0.82], m: [0.16, 1] }).box(0, 0, -0.27, 0.42, 0.42, 0.54, metal(DARK)));
+var rod = worldMesh(new Geo().box(0, 0, -0.5, 0.62, 0.62, 1, { c: [0.80, 0.81, 0.82], m: [0.18, 1] })); rod.visible = false;
 function leg() { return { shin: worldMesh(new Geo().box(0, 0, -2.6, 1.5, 1.5, 5.2, metal(GUN)).box(0, 0.85, -2, 1.1, 0.3, 3, { c: YEL, m: [0.34, 0] }).box(0, 0, 0, 1.8, 1.8, 1.6, { c: INK, m: [0.40, 0.1] })),
   foot: worldMesh(new Geo().box(0, 0.55, -0.4, 2.2, 1.0, 3.2, metal(GUN)).box(-0.6, 0.35, -2.45, 0.85, 0.7, 1.1, { c: INK, m: [0.40, 0.1] }).box(0.6, 0.35, -2.45, 0.85, 0.7, 1.1, { c: INK, m: [0.40, 0.1] }).box(0, 1.25, 0.1, 1.3, 0.8, 1.3, { c: INK, m: [0.40, 0.1] })), x: 0, y: 0, z: 0 }; }
 var legs = [leg(), leg()];
 
 var arm = { yaw: 0.25, pitch: -0.25, vy: 0, vp: 0, aimYaw: 0.25, aimPitch: -0.25, roll: 0, aimRoll: 0, tip: V(0, 0, 0), vel: V(0, 0, 0), last: V(0, 0, 0), fresh: true,
-  shoulder: V(0, 0, 0), elbow: V(0, 0, 0), strain: 0, contacts: 0, work: 0, smooth: V(0,0,0) };
+  shoulder: V(0, 0, 0), elbow: V(0, 0, 0), strain: 0, contacts: 0, work: 0, smooth: V(0,0,0), ext: 0, ray: V(0, 0, 0) };
 var aimPoint = V(0, 0, 0);
 function dirFrom(yaw, pitch, out) { var c = Math.cos(pitch); return out.set(Math.sin(yaw) * c, Math.sin(pitch), -Math.cos(yaw) * c); }
 function reachPoint(yaw, pitch, out) {          // where the fist goes for an aim angle, never below ground
-  dirFrom(yaw, pitch, out); var d = T.REACH; if (out.y < -0.05) d = Math.min(d, (T.EYE - T.FIST_R) / -out.y);
+  dirFrom(yaw, pitch, out); var d = T.REACH + arm.ext; if (out.y < -0.05) d = Math.min(d, (T.EYE - T.FIST_R) / -out.y);
   return out.multiplyScalar(d).applyAxisAngle(UP, rig.rotation.y).add(rig.position);
 }
 var ballP = [V(0,0,0), V(0,0,0), V(0,0,0)], ballR = [T.FIST_R + 0.35, 1.2, 1.15], bv = V(0,0,0);
 function updateArm(dt) {
   var S = SENS[settings.sens - 1], ty = clamp(arm.aimYaw * S.gain, -1.25, 1.75), tp = clamp(arm.aimPitch * S.gain, -1.25, 0.95);
   tp += Math.sin(walkState.phase * 2) * 0.012 * walkState.amount;
-  var ey = ty - arm.yaw, ep = tp - arm.pitch, w = S.speed;
+  // GRABBING: the forearm telescopes out, and if you're pointing near someone the hand steers itself onto them
+  var wantExt = 0, chase = false; if (grip.on && !grip.who) { wantExt = 2; reachPoint(ty, tp, arm.ray); var bestG = 5.5, who = null;
+    people.forEach(function (q) { if (q.mode === 'gone' || q.mode === 'flat') return; tv.copy(q.P[2]).sub(arm.ray); tv.y *= 0.4; var g = tv.length(); if (g < bestG) { bestG = g; who = q; } });
+    if (who) { tv.copy(who.P[2]); tv.y += 1.2; tv.sub(rig.position); var gl = tv.length(); if (gl < T.REACH + 7) { tv.applyAxisAngle(UP, -rig.rotation.y); ty = clamp(Math.atan2(tv.x, -tv.z), -1.25, 1.75); tp = clamp(Math.asin(clamp(tv.y / gl, -1, 1)), -1.35, 0.95); wantExt = clamp(gl - T.REACH, 0, 6); chase = true; } } }
+  arm.ext += (wantExt - arm.ext) * Math.min(1, dt * (wantExt > arm.ext ? 5 : 3)); var L2 = L2A + arm.ext;
+  var ey = ty - arm.yaw, ep = tp - arm.pitch, w = S.speed * (chase ? 1.5 : 1);
   // A spring pulls the arm to your aim, but its push and top speed are capped. The caps
   // are what make it feel like 30 tonnes instead of a mouse cursor.
   var ay = T.ARM_SPRING * w * ey - T.ARM_DAMP * arm.vy, ap = T.ARM_SPRING * w * ep - T.ARM_DAMP * arm.vp, cap = T.ARM_MAX_ACCEL * w, len = Math.sqrt(ay * ay + ap * ap);
@@ -1102,6 +1112,7 @@ function updateArm(dt) {
   arm.elbow.copy(arm.shoulder).addScaledVector(tv, a).addScaledVector(tv2, hgt);
   point(upper, arm.shoulder, arm.elbow); point(fore, arm.elbow, arm.tip);
   fist.position.copy(arm.tip); fist.quaternion.copy(fore.quaternion); fist.rotateZ(arm.roll - 0.62);       // palm faces inwards, like your own right hand
+  rod.visible = arm.ext > 0.05; if (rod.visible) { rod.quaternion.copy(fore.quaternion); rod.position.set(0, 0, -5.4).applyQuaternion(fore.quaternion).add(arm.elbow); rod.scale.set(1, 1, arm.ext + 1.2); }
   tv.set(0, 1.35, -2.4).applyQuaternion(upper.quaternion).add(arm.shoulder); tv2.set(0, 1.2, -1.6).applyQuaternion(fore.quaternion).add(arm.elbow);
   point(piston, tv, tv2); piston.scale.set(1, 1, tv.distanceTo(tv2));
 
@@ -1137,7 +1148,7 @@ function point(m, from, to) { m.position.copy(from); lookM.lookAt(from, to, UP);
 // =====================================================================
 var walkState = { want: 0, speed: 0, phase: 0, amount: 0, side: 0 }, inp = { walk: 0 };
 function updateWalk(dt) {
-  walkState.want = state.started ? inp.walk * T.WALK : 0;
+  walkState.want = state.started && stomp.t < 0 ? inp.walk * T.WALK : 0; if (stomp.t >= 0) walkState.speed *= Math.exp(-dt * 8);
   walkState.speed += clamp(walkState.want - walkState.speed, -7 * dt, 4.5 * dt);
   var sp = walkState.speed, s = Math.sin(rig.rotation.y), c = Math.cos(rig.rotation.y), ox = rig.position.x, oz = rig.position.z;
   if (Math.abs(sp) > 0.01) {
@@ -1157,17 +1168,21 @@ function updateWalk(dt) {
   walkState.amount += ((Math.abs(sp) > 0.3 ? 1 : 0) - walkState.amount) * Math.min(1, dt * 4);
   for (i = 0; i < 2; i++) {
     var L = legs[i], ph = walkState.phase + i * Math.PI, sgn = i ? -1 : 1, am = walkState.amount;
-    var fwd = -Math.cos(ph) * T.STRIDE * 0.25 * am, lift = Math.max(0, Math.sin(ph)) * 1.5 * am;
-    L.foot.position.set(sgn * 1.75, lift, -fwd - 1.6).applyAxisAngle(UP, rig.rotation.y); L.foot.position.x += rig.position.x; L.foot.position.z += rig.position.z;
+    var fwd = -Math.cos(ph) * T.STRIDE * 0.25 * am, lift = Math.max(0, Math.sin(ph)) * 1.5 * am, sideX = 0;
+    if (i === 0 && stomp.t >= 0) { var u = stomp.t, go = clamp(u / 0.42, 0, 1), back = clamp((u - 0.85) / 0.45, 0, 1); go = go * go * (3 - 2 * go) * (1 - back); fwd = (stomp.z - 1.6) * go; sideX = (stomp.x - 1.75) * go;      // up, over, SLAM, back
+      lift = u < 0.42 ? Math.sin(u / 0.42 * 1.57) * 4 : u < 0.54 ? 4 * (1 - Math.pow((u - 0.42) / 0.12, 2)) : u < 0.85 ? 0 : Math.sin(back * 3.14) * 1.2; }
+    L.foot.position.set(sgn * 1.75 + sideX, lift, -fwd - 1.6).applyAxisAngle(UP, rig.rotation.y); L.foot.position.x += rig.position.x; L.foot.position.z += rig.position.z;
     L.foot.rotation.set(-lift * 0.12, rig.rotation.y, 0, 'YXZ');
-    tv.set(sgn * 1.9, 6 + lift * 0.4, -fwd * 0.6 - 2.1).applyAxisAngle(UP, rig.rotation.y); tv.x += rig.position.x; tv.z += rig.position.z;
+    tv.set(sgn * 1.9 + sideX * 0.4, 6 + lift * 0.4, -fwd * 0.6 - 2.1).applyAxisAngle(UP, rig.rotation.y); tv.x += rig.position.x; tv.z += rig.position.z;
     tv2.copy(L.foot.position); tv2.y += 1; point(L.shin, tv, tv2);
   }
+  if (stomp.t >= 0) { var was = stomp.t; stomp.t += dt; if (was < 0.54 && stomp.t >= 0.54) stompLand(); if (stomp.t > 1.3) stomp.t = -1; }
 }
 function footfall() {
   walkState.side = 1 - walkState.side; var L = legs[Math.floor(walkState.phase / Math.PI) % 2 ? 0 : 1];
   var p = L.foot.position; puff(p.x, 0.3, p.z, 4, 2, 1.5, 0.7); kick(0.32); lampOn[5] = 0.22;
   for (var i = 0; i < props.length; i++) { var o = props[i], dx = o.x - p.x, dz = o.z - p.z, r = 1.7 + o.P.r; if (!o.down && dx * dx + dz * dz < r * r) flatten(o, dx, dz); }
+  squishAt(p.x, p.z, 1.9); footprint(p.x, p.z);
 }
 var turnBlink = 0;
 function snapTurn(dir) {                    // +1 = left
@@ -1175,6 +1190,163 @@ function snapTurn(dir) {                    // +1 = left
   arm.yaw += a; arm.yaw = clamp(arm.yaw, -2.2, 2.2); arm.fresh = true;      // the arm stays put in the world, then has to haul itself around after you
   post.skip = true; trail.reset(); turnBlink = 0.16; kick(0.2);
 }
+
+// =====================================================================
+// 10b. THE LITTLE PEOPLE
+// Each one is only 9 points joined by "sticks" of fixed length. When they're fine, the walk animation
+// moves the points. When they get hit, the animation lets go and gravity takes over: that's a ragdoll.
+// Then blocks get drawn between the points. (This is called Verlet physics, used since the first Hitman.)
+// =====================================================================
+var PEN = { x0: 21.4, x1: 34.6, z0: -5.6, z1: 5.6 }, NP = 5;
+var SHIRTS = [[0.30, 0.45, 0.62], [0.80, 0.62, 0.28], [0.45, 0.58, 0.36], [0.62, 0.36, 0.48], [0.88, 0.84, 0.74]], PANTS = [[0.26, 0.30, 0.38], [0.36, 0.30, 0.25], [0.30, 0.33, 0.30], [0.22, 0.24, 0.30], [0.44, 0.38, 0.30]],
+  SKINS = [[0.93, 0.74, 0.56], [0.55, 0.36, 0.25], [0.86, 0.64, 0.46], [0.72, 0.50, 0.35], [0.96, 0.82, 0.68]], HAIRS = [[0.24, 0.16, 0.11], [0.10, 0.09, 0.09], [0.70, 0.46, 0.22], [0.52, 0.22, 0.14], [0.85, 0.74, 0.46]];
+var headPool = new Pool(new Geo().box(0, 0, 0, 0.62, 0.62, 0.62, { c: [1, 1, 1], tint: 1, m: [0.55, 0] }).box(-0.14, 0.05, 0.315, 0.09, 0.13, 0.02, { c: [0.10, 0.09, 0.09] }).box(0.14, 0.05, 0.315, 0.09, 0.13, 0.02, { c: [0.10, 0.09, 0.09] }).box(0, -0.16, 0.315, 0.20, 0.09, 0.02, { c: [0.32, 0.12, 0.10] }).build(), NP, true);
+var blockPool = new Pool(new Geo().box(0, 0, 0, 1, 1, 1, { c: [1, 1, 1], tint: 1, m: [0.60, 0] }).build(), NP * 6, true);      // body, 2 arms, 2 legs, hair
+var SL = 0, SR = 1, HP = 2, HD = 3, AL = 4, AR = 5, LL = 6, LR = 7;
+var STICKS = [[SL, SR, 1.38], [SL, HP, 1.06], [SR, HP, 1.06], [SL, HD, 0.83], [SR, HD, 0.83], [SL, AL, 0.86], [SR, AR, 0.86], [HP, LL, 0.92], [HP, LR, 0.92]];
+var peopleStats = { squished: 0 };
+(function () { for (var i = 0; i < NP; i++) { var p = { i: i, P: [], O: [], mode: 'walk', x: 0, z: 0, yaw: 0, tx: 0, tz: 0, t: 0, ph: 0, limp: 0, speed: 0, fx: V(0, 0, 1), blood: 0, rest: 0, k: 1 };
+  for (var j = 0; j < 8; j++) { p.P.push(V(0, 0, 0)); p.O.push(V(0, 0, 0)); } people.push(p);
+  headPool.paint(i, SKINS[i][0], SKINS[i][1], SKINS[i][2]); [SHIRTS[i], SKINS[i], SKINS[i], PANTS[i], PANTS[i], HAIRS[i]].forEach(function (c, n) { blockPool.paint(i * 6 + n, c[0], c[1], c[2]); }); } })();
+function spawn(p) { p.x = rnd(PEN.x0 + 1, PEN.x1 - 1); p.z = rnd(PEN.z0 + 1, PEN.z1 - 1); p.yaw = rnd(0, 6.28); p.mode = 'walk'; p.t = 0; p.tx = p.x; p.tz = p.z; p.limp = 0; p.blood = 0; p.k = 1; pose(p, p.P, 0); }
+function resetPeople() { grip.who = null; people.forEach(spawn); splats.length = 0; splatNext = 0; for (var i = 0; i < MAX_SPLAT; i++) splatPool.mat(i, HIDE); shoe = 0; hand.red = 0; peopleStats.squished = 0; }
+
+// Where the 8 points should be for a standing / walking / panicking person
+function pose(p, out, run) {
+  var c = Math.cos(p.yaw), s = Math.sin(p.yaw), sw = Math.sin(p.ph) * (run ? 0.95 : 0.55) * clamp(p.speed / 1.2, 0, 1), dip = p.limp ? Math.max(0, Math.sin(p.ph)) * 0.22 * p.limp : Math.abs(Math.cos(p.ph)) * 0.05, gy = groundAt(p.x, p.z);
+  function put(n, x, y, z) { out[n].set(p.x + x * c + z * s, gy + y, p.z - x * s + z * c); }
+  put(HP, 0, 0.94 - dip, 0); put(SL, -0.69, 1.74 - dip, 0.02); put(SR, 0.69, 1.74 - dip, 0.02); put(HD, 0, 2.2 - dip, run ? 0.08 : 0.02);
+  if (run) { put(AL, -0.75, 2.5 + Math.sin(p.ph * 1.7) * 0.12, 0.25 + sw * 0.2); put(AR, 0.75, 2.5 + Math.cos(p.ph * 1.7) * 0.12, 0.25 - sw * 0.2); }      // arms up, AAAAH
+  else { put(AL, -0.72, 0.92, -sw * 0.8); put(AR, 0.72, 0.92, sw * 0.8); }
+  put(LL, -0.24, 0.06 + Math.max(0, Math.cos(p.ph)) * 0.22 * clamp(p.speed, 0, 1), sw * 0.85); put(LR, 0.24, 0.06 + Math.max(0, -Math.cos(p.ph)) * 0.22 * clamp(p.speed, 0, 1), -sw * 0.85);
+}
+// Turn the points back into blocks
+var bx = V(0,0,0), by = V(0,0,0), bz = V(0,0,0), mid = V(0,0,0), hipA = V(0,0,0), pc = V(0,0,0), px2 = V(0,0,0), pz2 = V(0,0,0), pm = new THREE.Matrix4();
+function block(pool, n, p, cen, x, y, z, w, h, d) {
+  pm.makeBasis(x, y, z).scale(scl.set(w, h, d)).setPosition(cen);
+  if (p.k < 1) { var e = pm.elements, g = groundAt(p.x, p.z) + 0.07; e[1] *= p.k; e[5] *= p.k; e[9] *= p.k; e[13] = g + (e[13] - g) * p.k; }      // pancake
+  pool.mat(n, pm);
+}
+function limb(p, n, a, b, len, w) {
+  tv.copy(a).sub(b); var l = tv.length() || 1; tv.divideScalar(l); px2.copy(tv).cross(bz); if (px2.lengthSq() < 0.01) px2.copy(bx); px2.normalize(); pz2.copy(px2).cross(tv).normalize();
+  pc.copy(a).addScaledVector(tv, -len / 2); block(blockPool, p.i * 6 + n, p, pc, px2, tv, pz2, w, len, w);
+}
+function drawPerson(p) {
+  var P = p.P, b = p.i * 6, n; if (p.mode === 'gone') { headPool.mat(p.i, HIDE); for (n = 0; n < 6; n++) blockPool.mat(b + n, HIDE); return; }
+  mid.copy(P[SL]).add(P[SR]).multiplyScalar(0.5); bx.copy(P[SR]).sub(P[SL]).normalize(); by.copy(mid).sub(P[HP]); by.addScaledVector(bx, -by.dot(bx)).normalize(); bz.copy(bx).cross(by);
+  pc.copy(mid).addScaledVector(by, -0.36); block(blockPool, b, p, pc, bx, by, bz, 0.92, 0.94, 0.48);
+  limb(p, 1, P[SL], P[AL], 0.92, 0.44); limb(p, 2, P[SR], P[AR], 0.92, 0.44);
+  hipA.copy(P[HP]).addScaledVector(bx, -0.235); limb(p, 3, hipA, P[LL], 0.92, 0.45); hipA.copy(P[HP]).addScaledVector(bx, 0.235); limb(p, 4, hipA, P[LR], 0.92, 0.45);
+  tv2.copy(P[HD]).sub(mid).normalize(); px2.copy(bx).addScaledVector(tv2, -bx.dot(tv2)).normalize(); pz2.copy(px2).cross(tv2);
+  pc.copy(mid).addScaledVector(tv2, 0.43); block(headPool, p.i, p, pc, px2, tv2, pz2, 1, 1, 1); pc.addScaledVector(tv2, 0.31).addScaledVector(pz2, -0.05); block(blockPool, b + 5, p, pc, px2, tv2, pz2, 0.68, 0.2, 0.62);
+}
+
+// --- cartoon blood: shiny red splats, drops, and red footprints. No guts, just paint. ---
+var MAX_SPLAT = 44, splats = [], splatNext = 0, shoe = 0;
+var splatPool = new Pool((function () { var g = new Geo(), n = 22, i, pt = [[0, 0, 0]], R = [1, 0.72, 1.15, 0.66, 0.9, 1.3, 0.7, 0.86, 1.1, 0.62, 1.0, 0.78, 1.38, 0.7, 0.92, 1.12, 0.64, 1.05, 0.74, 1.22, 0.7, 0.88];
+  for (i = 0; i < n; i++) { var a = -i / n * 6.283; pt.push([Math.cos(a) * R[i] * 0.8, 0, Math.sin(a) * R[i] * 0.8]); } pt.push(pt[1]); g.tri(pt, { c: [1, 1, 1], tint: 1, m: [0.30, 0] });
+  [[1.35, 0.3, 0.16], [-1.1, 0.95, 0.2], [0.3, -1.4, 0.14], [-1.4, -0.5, 0.12], [0.9, 1.2, 0.11]].forEach(function (d) { var q = []; for (i = 0; i < 7; i++) { var a = -i / 7 * 6.283; q.push([d[0] + Math.cos(a) * d[2], 0, d[1] + Math.sin(a) * d[2]]); } g.tri(q, { c: [1, 1, 1], tint: 1, m: [0.30, 0] }); });
+  return g.build(); })(), MAX_SPLAT, true);
+function splat(x, z, size, stretch, yaw) {
+  if (!settings.blood) return; var n = splatNext; splatNext = (splatNext + 1) % MAX_SPLAT; var k = rnd(0.85, 1.1);
+  splats[n] = { x: x, z: z, s: 0.1, goal: size, st: stretch || 1, yaw: yaw === undefined ? rnd(0, 6.28) : yaw, y: 0.045 + n * 0.0009 }; splatPool.paint(n, 0.60 * k, 0.055, 0.05);
+}
+function drops(at, n, speed, vel) { if (!settings.blood) return; for (var i = 0; i < n; i++) { var c = chip(at, 0.62, 0.05, 0.05, speed); c.s = rnd(0.16, 0.42); c.v.y = Math.abs(c.v.y) + rnd(0, speed * 0.6); if (vel) c.v.addScaledVector(vel, rnd(0.1, 0.5)); c.red = true; c.t = rnd(1.2, 2.4); } }
+function footprint(x, z) { if (shoe <= 0) return; shoe--; splat(x, z, 0.55 + shoe * 0.12, 1.7, rig.rotation.y + Math.PI / 2); }
+
+function ragdoll(p, vx, vy, vz, spinny) {
+  if (p.mode === 'gone' || p.mode === 'flat') return; var fresh = p.mode !== 'rag'; p.mode = 'rag'; p.t = 0; p.rest = 0; p.air = 0;
+  for (var j = 0; j < 8; j++) { var k = spinny || 0, up = (p.P[j].y - p.P[HP].y); p.O[j].copy(p.P[j]).sub(tv.set(vx * (1 + up * k * 0.35) + rnd(-k, k), vy + rnd(-k, k), vz * (1 + up * k * 0.35) + rnd(-k, k)).multiplyScalar(0.0167)); }
+  if (fresh) p.limp = Math.min(1, p.limp + 0.5);
+}
+function squish(p) {                      // flat as a pancake, arms and legs out like a starfish
+  if (p.mode === 'flat' || p.mode === 'gone') return; if (grip.who === p) grip.who = null;
+  var x = p.P[HP].x, z = p.P[HP].z, g = groundAt(x, z), a = rnd(0, 6.28), c = Math.cos(a), s = Math.sin(a); p.x = x; p.z = z;
+  function put(n, u, v) { p.P[n].set(x + u * c + v * s, g + 0.3, z - u * s + v * c); }
+  put(HP, 0, -0.1); put(SL, -0.69, 0.72); put(SR, 0.69, 0.72); put(HD, 0, 1.2); put(AL, -1.45, 1.05); put(AR, 1.4, 0.4); put(LL, -0.6, -0.9); put(LR, 0.55, -0.95);
+  p.mode = 'flat'; p.t = 0; p.k = 0.9; shoe = 6; hand.red = Math.min(1, (hand.red || 0) + 0.35); peopleStats.squished++;
+  splat(x, z, 2.1); splat(x + rnd(-1.4, 1.4), z + rnd(-1.4, 1.4), rnd(0.6, 1.0)); splat(x + rnd(-2, 2), z + rnd(-2, 2), rnd(0.3, 0.7)); drops(tv3.set(x, g + 0.4, z), 16, 4.5); kick(0.3);
+}
+function squishAt(x, z, rad) { var n = 0; people.forEach(function (p) { if (p.mode === 'gone' || p.mode === 'flat' || p === grip.who) return; var dx = p.P[HP].x - x, dz = p.P[HP].z - z, d = Math.sqrt(dx * dx + dz * dz); if (p.P[HP].y > groundAt(x, z) + 2) return;
+    if (d < rad) { squish(p); n++; } else if (d < rad + 1.6) ragdoll(p, dx / d * 5, 4.5, dz / d * 5, 1.2); }); return n; }      // near misses get bounced off the ground
+
+// --- grabbing: hold the trigger near someone. Let go mid-swing to throw. ---
+var palm = V(0, 0, 0), hv = V(0, 0, 0);
+function gripRelease() { grip.on = false; var p = grip.who; if (!p) return; grip.who = null; hv.copy(arm.vel).multiplyScalar(1.35); if (hv.length() > 26) hv.setLength(26); ragdoll(p, hv.x, hv.y + (hv.length() > 4 ? 3 : 0), hv.z, 0.8); p.free = 0.7; }      // free = your own hand can't smack them for a moment
+
+// --- stomp ---
+function doStomp() {
+  if (stomp.t >= 0 || !state.started) return; stomp.t = 0; stomp.x = 0.8; stomp.z = 6.4; var best = 4.2;      // foot aims itself at the closest person, because ants are hard to hit
+  people.forEach(function (p) { if (p.mode === 'gone' || p.mode === 'flat' || p === grip.who) return; tv.set(p.P[HP].x - rig.position.x, 0, p.P[HP].z - rig.position.z).applyAxisAngle(UP, -rig.rotation.y); var fx = clamp(tv.x, -3.2, 4.4), fz = clamp(-tv.z - 0.4, 2.6, 8.6), d = Math.abs(tv.x - fx) + Math.abs(-tv.z - 0.4 - fz) + Math.sqrt((fx - 0.8) * (fx - 0.8) + (fz - 6.4) * (fz - 6.4)) * 0.6; if (d < best) { best = d; stomp.x = fx; stomp.z = fz; } });
+}
+function stompLand() {
+  var f = legs[0].foot.position; tv3.set(0, 0, -0.9).applyAxisAngle(UP, rig.rotation.y); var x = f.x + tv3.x, z = f.z + tv3.z;
+  squishAt(x, z, 2.3); footprint(x, z); puff(x, 0.4, z, 10, 2.6, 2, 1.2); kick(1); lampOn[5] = 0.4;
+  for (var i = 0; i < props.length; i++) { var o = props[i], dx = o.x - x, dz = o.z - z, r = 2.1 + o.P.r; if (!o.down && dx * dx + dz * dz < r * r) flatten(o, dx, dz); }
+  var C = house.chunks; hv.set(0, -3, 0); for (i = 0; i < C.length; i++) { var c = C[i]; if (c.state === 0 && c.p.y < 3.5) { var d = Math.sqrt((c.p.x - x) * (c.p.x - x) + (c.p.z - z) * (c.p.z - z)); if (d < 4) hurt(c, (1 - d / 4) * 1.7, hv, 5); } }
+}
+
+function updatePeople(dt) {
+  var i, j, k, p, P, O, fx = arm.tip.x, fz = arm.tip.z;
+  palm.set(-0.1, -0.75, -0.9).applyQuaternion(fist.quaternion).add(fist.position);
+  if (grip.on && !grip.who) { var best = 3.3; people.forEach(function (q) { if (q.mode === 'gone' || q.mode === 'flat') return; tv.copy(q.P[HP]); tv.y += 0.6; var d = tv.distanceTo(arm.tip); if (d < best) { best = d; grip.who = q; } });
+    if (grip.who) { ragdoll(grip.who, 0, 2, 0, 0.5); kick(0.25); } }
+  for (i = 0; i < NP; i++) { p = people[i]; P = p.P; O = p.O; p.t += dt;
+    if (p.mode === 'gone') { if (p.t > 3) spawn(p); else { drawPerson(p); continue; } }
+    if (p.mode === 'flat') { p.k += (0.09 - p.k) * Math.min(1, dt * 26); if (p.t > 9) { p.mode = 'gone'; p.t = 0; } drawPerson(p); continue; }
+    var held = grip.who === p, hx1 = P[HP].x, hy1 = P[HP].y, hz1 = P[HP].z;
+
+    // the fist
+    p.free = Math.max(0, (p.free || 0) - dt);
+    if (!held && !p.free) { var dx = hx1 - fx, dz = hz1 - fz, d = Math.sqrt(dx * dx + dz * dz), sp = arm.vel.length();
+      if (d < 2.1 && arm.tip.y < T.FIST_R + 0.9 && hy1 < 2 && (arm.vel.y < -1.5 || (d < 1.3 && !grip.on))) { squish(p); continue; }
+      if (d < 2.3 && Math.abs(arm.tip.y - hy1 - 0.4) < 2.4 && sp > 2.5 && !grip.on) { hv.copy(arm.vel).multiplyScalar(0.95); ragdoll(p, hv.x, Math.abs(hv.y) * 0.4 + 3 + sp * 0.25, hv.z, 1.5); if (sp > 7) { drops(P[HP], 6, 2.5, hv); p.limp = 1; } } }
+    // falling bits of house
+    if (!held) for (j = 0; j < moving.length; j++) { var m = moving[j]; if (m.state !== 1 || m.v.lengthSq() < 9 || m.p.distanceToSquared(P[HP]) > 1.6) continue; if (m.v.y < -5 && hy1 < 2) squish(p); else ragdoll(p, m.v.x * 0.7, 2, m.v.z * 0.7, 1); break; }
+    if (p.mode === 'flat') continue;
+    for (j = 0; j < slabs.length && p.mode !== 'flat'; j++) if (slabs[j].on) for (k = 0; k < slabs[j].list.length; k++) { var q = slabs[j].list[k]; if (q.state === 4 && q.p.y < 2.6 && Math.abs(q.p.x - hx1) < 1.1 && Math.abs(q.p.z - hz1) < 1.1) { squish(p); break; } }
+    if (p.mode === 'flat') continue;
+
+    if (p.mode === 'rag') {
+      var g = 9.8 * dt * dt, damp = Math.pow(0.992, dt * 60), slow = 0;
+      for (j = 0; j < 8; j++) { var vx = (P[j].x - O[j].x) * damp, vy = (P[j].y - O[j].y) * damp, vz = (P[j].z - O[j].z) * damp; O[j].copy(P[j]); P[j].x += vx; P[j].y += vy - g; P[j].z += vz; }
+      var hit = 0; for (var it = 0; it < 7; it++) {
+        for (j = 0; j < STICKS.length; j++) { var S = STICKS[j], a = P[S[0]], b = P[S[1]]; tv.copy(b).sub(a); var l = tv.length() || 1e-4; tv.multiplyScalar((l - S[2]) / l * 0.5); a.add(tv); b.sub(tv); }
+        apart(P[HD], P[HP], 1.15); apart(P[LL], P[LR], 0.42); apart(P[LL], P[SL], 1.25); apart(P[LR], P[SR], 1.25); apart(P[AL], P[HP], 0.5); apart(P[AR], P[HP], 0.5);      // joints that only bend so far
+        if (held) P[HD].lerp(palm, 0.9), P[SL].lerp(tv.copy(palm).add(tv2.set(0, -0.75, 0)), 0.12), P[SR].lerp(tv, 0.12);
+        for (j = 0; j < 8; j++) { var r0 = j === HP || j === HD ? 0.26 : 0.22, gy = groundAt(P[j].x, P[j].z) + r0; if (P[j].y < gy) { if (it === 0) hit = Math.max(hit, (O[j].y - P[j].y) / dt); P[j].y = gy; var f = 0.35; O[j].x += (P[j].x - O[j].x) * f; O[j].z += (P[j].z - O[j].z) * f; } } }
+      for (j = 0; j < 8; j++) slow += P[j].distanceToSquared(O[j]);
+      if (held) { p.t = 0; p.rest = 0; if (arm.tip.y < T.FIST_R + 0.5 && arm.vel.y < -4) squish(p); drawPerson(p); continue; }      // slam them into the ground
+      p.air = hit ? 0 : p.air + dt;
+      if (hit > 17) { squish(p); continue; }                                                                                         // thrown WAY too hard
+      if (hit > 7 && p.t > 0.1) { drops(P[HP], Math.round(hit), hit * 0.22); splat(P[HP].x, P[HP].z, 0.25 + hit * 0.045); p.limp = 1; }
+      var pv = P[HP].distanceTo(O[HP]) / dt;
+      if (pv > 5 && Math.abs(P[HP].x) < 7 && Math.abs(P[HP].z) < 6 && P[HP].y < 9) for (j = 0; j < house.chunks.length; j++) { var c = house.chunks[j]; if (c.state !== 0 || !ballHits(c, P[HP], 0.6)) continue;      // human cannonball
+        hv.copy(P[HP]).sub(O[HP]).divideScalar(dt); hurt(c, pv * 0.07, hv, pv); drops(P[HP], 10, 3); for (k = 0; k < 8; k++) O[k].copy(P[k]).addScaledVector(hv, dt * 0.25); p.limp = 1; break; }
+      for (j = 0; j < 8; j += 1) if (Math.abs(P[j].x) > 70 || Math.abs(P[j].z) > 70) { p.mode = 'gone'; p.t = 0; }
+      p.rest = slow / dt / dt < 1.6 ? p.rest + dt : 0;
+      if (p.rest > 0.8 + p.limp) { p.mode = 'up'; p.t = 0; p.x = P[HP].x; p.z = P[HP].z; tv.copy(P[SL]).add(P[SR]).multiplyScalar(0.5).sub(P[HP]); p.yaw = Math.atan2(tv.x, tv.z); p.speed = 0; }
+      drawPerson(p); continue; }
+
+    if (p.mode === 'up') { pose(p, O, 0); var e = 1 - Math.exp(-dt * (2 + p.t * 5)); for (j = 0; j < 8; j++) P[j].lerp(O[j], e); drawPerson(p); if (p.t > 1.3) { p.mode = 'walk'; p.t = 0; p.tx = p.x; p.tz = p.z; } continue; }
+
+    // walking about, or running for their lives
+    var mx = p.x - rig.position.x, mz = p.z - rig.position.z, md = Math.sqrt(mx * mx + mz * mz), fdx = p.x - fx, fdz = p.z - fz, fd = Math.sqrt(fdx * fdx + fdz * fdz), scared = md < 13 || fd < 7;
+    if (scared) { var wx = mx / md / Math.max(md - 4, 1) * 6 + fdx / fd / Math.max(fd - 1, 0.6) * 3 + Math.sin(p.ph * 0.31 + i * 2) * 0.5, wz = mz / md / Math.max(md - 4, 1) * 6 + fdz / fd / Math.max(fd - 1, 0.6) * 3 + Math.cos(p.ph * 0.27 + i * 3) * 0.5; p.tx = p.x + wx * 4; p.tz = p.z + wz * 4; }
+    else if (p.t > 0 && (p.tx - p.x) * (p.tx - p.x) + (p.tz - p.z) * (p.tz - p.z) < 0.3) { p.t = -rnd(0.5, 3); p.tx = rnd(PEN.x0, PEN.x1); p.tz = rnd(PEN.z0, PEN.z1); }
+    var inPen = p.x > PEN.x0 - 0.5 && p.x < PEN.x1 + 0.5 && p.z > PEN.z0 - 0.5 && p.z < PEN.z1 + 0.5; if (inPen) { p.tx = clamp(p.tx, PEN.x0, PEN.x1); p.tz = clamp(p.tz, PEN.z0, PEN.z1); }
+    var gx = p.tx - p.x, gz = p.tz - p.z, gd = Math.sqrt(gx * gx + gz * gz), want = gd < 0.25 || (!scared && p.t < 0) ? 0 : (scared ? 3.6 : 1.5) * (1 - p.limp * 0.55); p.speed += (want - p.speed) * Math.min(1, dt * 5);
+    if (gd > 0.05 && want) { var ta = Math.atan2(gx, gz) - p.yaw; ta = Math.atan2(Math.sin(ta), Math.cos(ta)); p.yaw += ta * Math.min(1, dt * 8); }
+    p.x += Math.sin(p.yaw) * p.speed * dt; p.z += Math.cos(p.yaw) * p.speed * dt; if (inPen) { if (p.x < PEN.x0 || p.x > PEN.x1 || p.z < PEN.z0 || p.z > PEN.z1) p.speed *= Math.exp(-dt * 6); p.x = clamp(p.x, PEN.x0, PEN.x1); p.z = clamp(p.z, PEN.z0, PEN.z1); }
+    if (Math.abs(p.x) < 6 && Math.abs(p.z) < 5) { if (Math.abs(p.x) / 6 > Math.abs(p.z) / 5) p.x = 6 * Math.sign(p.x); else p.z = 5 * Math.sign(p.z); }
+    if (scared && Math.random() < dt * 0.09) { ragdoll(p, Math.sin(p.yaw) * p.speed * 1.3, 1.2, Math.cos(p.yaw) * p.speed * 1.3, 0.6); continue; }      // horror movie rule: somebody always trips
+    p.ph += p.speed * dt * 3.1; pose(p, P, scared ? 1 : 0); drawPerson(p);
+  }
+  for (i = 0; i < splats.length; i++) { var t = splats[i]; if (!t || t.goal - t.s < 0.01) continue; t.s += (t.goal - t.s) * Math.min(1, dt * 9); tq.setFromAxisAngle(UP, t.yaw); splatPool.set(i, tv.set(t.x, groundAt(t.x, t.z) + t.y, t.z), tq, scl.set(t.s * t.st, 1, t.s)); }
+  if (hand.red !== hand.shown) { hand.shown = hand.red; for (i = 0; i < 14; i++) { var tip = i < 12 ? i % 3 === 2 : i === 13, h = settings.blood ? (hand.red || 0) * (tip ? 1 : 0.5) : 0, c0 = tip ? [0.80, 0.76, 0.66] : i % 3 === 1 ? INK : GUN; fingerPool.paint(i, c0[0] + (0.6 - c0[0]) * h, c0[1] + (0.06 - c0[1]) * h, c0[2] + (0.05 - c0[2]) * h); } }
+}
+function apart(a, b, min) { tv.copy(b).sub(a); var l = tv.length() || 1e-4; if (l >= min) return; tv.multiplyScalar((l - min) / l * 0.5); a.add(tv); b.sub(tv); }
+rebuild();
 
 // FIST SMEAR: remembers where the fist was for the last few ticks and draws a fading ribbon through those spots
 var trail = (function () {
@@ -1327,14 +1499,14 @@ function drawCRT() {
   g.fillStyle = '#1f2a24'; g.fillRect(0, 0, 320, 240); g.fillStyle = '#dfe6c8'; g.font = 'bold 25px Consolas,monospace'; g.textAlign = 'left';
   g.fillText('HEADING ' + hd + ' ' + names[Math.round(hd / 45) % 8], 14, 36);
   g.fillText('HOUSE   ' + Math.round(house.standing / house.total * 100) + '%', 14, 70); g.fillStyle = '#93a68c';
-  g.fillText('L-ARM   no signal', 14, 104); g.fillText('PISTON  stage 2', 14, 138);
+  g.fillText('L-ARM   no signal', 14, 104); g.fillText('SQUISHED ' + peopleStats.squished, 14, 138);
   if (settings.fps) { g.fillStyle = perf.fps > 0 && perf.fps < 55 ? '#e8a06a' : '#dfe6c8'; g.font = 'bold 40px Consolas,monospace'; g.fillText(perf.fps + ' fps', 14, 188);
     g.fillStyle = '#93a68c'; g.font = 'bold 20px Consolas,monospace'; g.fillText('worst ' + perf.worst + 'ms  code ' + perf.js + 'ms', 14, 220); }
   g.fillStyle = 'rgba(0,0,0,.22)'; for (var y = 0; y < 240; y += 4) g.fillRect(0, y, 320, 1.5); crtTex.needsUpdate = true;
 }
 
 // --- settings panel: point and pull the trigger ---
-var BTN = [ { id: 'minus', x: 24, y: 118, w: 104, h: 84 }, { id: 'plus', x: 384, y: 118, w: 104, h: 84 }, { id: 'vig', x: 24, y: 216, w: 226, h: 62 }, { id: 'fps', x: 262, y: 216, w: 226, h: 62 }, { id: 'time', x: 24, y: 288, w: 226, h: 62 }, { id: 'gfx', x: 262, y: 288, w: 226, h: 62 }, { id: 'look', x: 24, y: 360, w: 226, h: 62 }, { id: 'blur', x: 262, y: 360, w: 226, h: 62 }, { id: 'reset', x: 24, y: 432, w: 464, h: 62 } ];
+var BTN = [ { id: 'minus', x: 24, y: 118, w: 104, h: 84 }, { id: 'plus', x: 384, y: 118, w: 104, h: 84 }, { id: 'vig', x: 24, y: 216, w: 226, h: 62 }, { id: 'fps', x: 262, y: 216, w: 226, h: 62 }, { id: 'time', x: 24, y: 288, w: 226, h: 62 }, { id: 'gfx', x: 262, y: 288, w: 226, h: 62 }, { id: 'look', x: 24, y: 360, w: 226, h: 62 }, { id: 'blur', x: 262, y: 360, w: 226, h: 62 }, { id: 'blood', x: 24, y: 432, w: 226, h: 62 }, { id: 'reset', x: 262, y: 432, w: 226, h: 62 } ];
 var panTex = canvasTex(512, 512, function () {}), panHover = '';
 var panel = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.36), basic({ map: panTex })); panel.position.set(-0.80, -0.395, -0.46); panel.quaternion.setFromEuler(new THREE.Euler(-0.40, 1.06, 0)); panel.translateZ(0.002); cockpit.add(panel);
 crt.translateZ(0.002);
@@ -1343,14 +1515,14 @@ function drawPanel() {
   g.fillStyle = '#e3d9bd'; g.font = 'bold 34px Arial'; g.fillText('Arm sensitivity', 256, 64);
   BTN.forEach(function (b) { var hot = panHover === b.id; g.fillStyle = hot ? '#e3d9bd' : '#2b332c'; g.fillRect(b.x, b.y, b.w, b.h); g.strokeStyle = '#e3d9bd'; g.lineWidth = 3; g.strokeRect(b.x, b.y, b.w, b.h);
     g.fillStyle = hot ? '#2b332c' : '#ece4cd'; g.font = 'bold ' + (b.w < 200 ? 60 : 30) + 'px Arial';
-    var t = b.id === 'minus' ? '-' : b.id === 'plus' ? '+' : b.id === 'vig' ? 'Vignette ' + (settings.vignette ? 'on' : 'off') : b.id === 'fps' ? 'FPS ' + (settings.fps ? 'on' : 'off') : b.id === 'gfx' ? 'GFX: ' + (settings.fancy ? 'fancy' : 'fast') : b.id === 'look' ? 'Look: ' + LOOKS[settings.look].name : b.id === 'blur' ? 'Blur ' + (settings.blur ? 'on' : 'off') : b.id === 'time' ? 'Time: ' + (settings.day ? 'day' : 'night') : 'Rebuild house';
+    var t = b.id === 'minus' ? '-' : b.id === 'plus' ? '+' : b.id === 'vig' ? 'Vignette ' + (settings.vignette ? 'on' : 'off') : b.id === 'fps' ? 'FPS ' + (settings.fps ? 'on' : 'off') : b.id === 'gfx' ? 'GFX: ' + (settings.fancy ? 'fancy' : 'fast') : b.id === 'look' ? 'Look: ' + LOOKS[settings.look].name : b.id === 'blur' ? 'Blur ' + (settings.blur ? 'on' : 'off') : b.id === 'time' ? 'Time: ' + (settings.day ? 'day' : 'night') : b.id === 'blood' ? 'Blood ' + (settings.blood ? 'on' : 'off') : 'Reset all';
     g.fillText(t, b.x + b.w / 2, b.y + b.h / 2 + 2); });
   for (var i = 0; i < 5; i++) { g.fillStyle = i < settings.sens ? '#e3d9bd' : '#4d584e'; g.fillRect(150 + i * 44, 188 - i * 13, 34, 14 + i * 13); }
   g.textBaseline = 'alphabetic'; panTex.needsUpdate = true;
 }
 function doSetting(id) {
   if (id === 'minus') settings.sens = Math.max(1, settings.sens - 1); if (id === 'plus') settings.sens = Math.min(5, settings.sens + 1);
-  if (id === 'vig') settings.vignette = !settings.vignette; if (id === 'fps') settings.fps = !settings.fps; if (id === 'time') { settings.day = !settings.day; setTime(settings.day); } if (id === 'gfx') { settings.fancy = !settings.fancy; setFancy(settings.fancy); } if (id === 'look') { settings.look = (settings.look + 1) % LOOKS.length; setLook(settings.look); } if (id === 'blur') settings.blur = !settings.blur; if (id === 'reset') rebuild();
+  if (id === 'vig') settings.vignette = !settings.vignette; if (id === 'fps') settings.fps = !settings.fps; if (id === 'time') { settings.day = !settings.day; setTime(settings.day); } if (id === 'gfx') { settings.fancy = !settings.fancy; setFancy(settings.fancy); } if (id === 'look') { settings.look = (settings.look + 1) % LOOKS.length; setLook(settings.look); } if (id === 'blur') settings.blur = !settings.blur; if (id === 'blood') { settings.blood = !settings.blood; hand.shown = -1; if (!settings.blood) { splats.length = 0; for (var bi = 0; bi < MAX_SPLAT; bi++) splatPool.mat(bi, HIDE); } } if (id === 'reset') rebuild();
   saveSettings(); drawPanel(); drawCRT();
 }
 
@@ -1401,16 +1573,18 @@ function updateCockpit(dt) {
 // =====================================================================
 var keys = {}, look = { yaw: 0.05, pitch: -0.22 };        // laptop aim
 var controller = renderer.xr.getController(0), source = null;
-controller.addEventListener('selectstart', function () { trigger(); });
+controller.addEventListener('selectstart', function () { trigger(); }); controller.addEventListener('selectend', gripRelease);
 controller.addEventListener('connected', function (e) { source = e.data; }); controller.addEventListener('disconnected', function () { source = null; });
 seat.add(controller);
-function trigger() { if (state.started && panHover) doSetting(panHover); }      // stage 2 puts the piston punch here
+function trigger() { if (!state.started) return; if (panHover) doSetting(panHover); else grip.on = true; }      // hold to grab
 
 var pad = { x: 0, y: 0 }, turnReady = true;
 function pollPad() {
   inp.walk = 0; var gp = source && source.gamepad; if (!gp) return;
   var ax = gp.axes || []; pad.x = ax.length >= 2 ? ax[0] : 0; pad.y = ax.length >= 2 ? ax[1] : 0;
   if (ax.length >= 4 && pad.x === 0 && pad.y === 0) { pad.x = ax[2]; pad.y = ax[3]; }
+  var click = false; for (var bi = 1; bi < gp.buttons.length; bi++) if (gp.buttons[bi] && gp.buttons[bi].pressed) click = true;
+  if (click && !pad.click) doStomp(); pad.click = click; if (click) { turnReady = false; return; }      // pressing the pad in = STOMP
   var X = Math.abs(pad.x), Y = Math.abs(pad.y);
   // Whichever direction is stronger wins, so walking forward with a wonky thumb won't turn you
   if (X > 0.62 && X > Y * 1.3) { if (turnReady) { snapTurn(pad.x < 0 ? 1 : -1); turnReady = false; } }
@@ -1437,7 +1611,7 @@ function readAim() {
 document.addEventListener('keydown', function (e) {
   var k = e.key.toLowerCase(); if (keys[k]) return; keys[k] = true; if (!state.started || state.vr) return;
   if (k === 'a' || k === 'arrowleft') snapTurn(1); if (k === 'd' || k === 'arrowright') snapTurn(-1);
-  if (k === 'r') doSetting('reset'); if (k === 'v') doSetting('vig'); if (k === 'n') doSetting('time'); if (k === 'g') doSetting('gfx'); if (k === 'c') doSetting('look'); if (k === 'b') doSetting('blur'); if (k === '[') doSetting('minus'); if (k === ']') doSetting('plus');
+  if (k === ' ') { e.preventDefault(); doStomp(); } if (k === 'x') doSetting('blood'); if (k === 'r') doSetting('reset'); if (k === 'v') doSetting('vig'); if (k === 'n') doSetting('time'); if (k === 'g') doSetting('gfx'); if (k === 'c') doSetting('look'); if (k === 'b') doSetting('blur'); if (k === '[') doSetting('minus'); if (k === ']') doSetting('plus');
   if (k === 'escape' && !document.pointerLockElement) pause();
 });
 document.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
@@ -1446,7 +1620,7 @@ var cv = renderer.domElement, dragging = false, hadLock = false;
 function moveLook(dx, dy) { look.yaw = clamp(look.yaw + dx * 0.0024, -1.5, 1.6); look.pitch = clamp(look.pitch - dy * 0.0024, -1.2, 0.8); }
 document.addEventListener('mousemove', function (e) { if (state.started && !state.vr && (document.pointerLockElement === cv || dragging)) moveLook(e.movementX || 0, e.movementY || 0); });
 cv.addEventListener('mousedown', function () { if (state.started && !state.vr) { dragging = true; trigger(); if (document.pointerLockElement !== cv) lock(); } });
-document.addEventListener('mouseup', function () { dragging = false; });
+document.addEventListener('mouseup', function () { dragging = false; gripRelease(); });
 function lock() { try { var p = cv.requestPointerLock(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }      // if it's refused, dragging still works
 document.addEventListener('pointerlockchange', function () { if (document.pointerLockElement === cv) hadLock = true; else if (hadLock && !state.vr) { hadLock = false; pause(); } });
 
@@ -1454,7 +1628,7 @@ document.addEventListener('pointerlockchange', function () { if (document.pointe
 // 13. START / STOP / VR
 // =====================================================================
 $('helpBtn').onclick = function () { var h = $('help'); h.style.display = h.style.display === 'block' ? 'none' : 'block'; };
-function pause() { state.started = false; dragging = false; $('overlay').style.display = 'flex'; $('deskBtn').textContent = 'Resume'; }
+function pause() { state.started = false; gripRelease(); dragging = false; $('overlay').style.display = 'flex'; $('deskBtn').textContent = 'Resume'; }
 function begin() { state.started = true; $('overlay').style.display = 'none'; perf.reset(); }
 $('deskBtn').onclick = function () { begin(); lock(); };
 $('vrBtn').onclick = function () {
@@ -1497,7 +1671,7 @@ function perfTick(real, js) {
 // =====================================================================
 var lightDir = V(0, -0.2, -1), gaze = V(0, 0, -1), lastT = 0;
 function step(dt) {                     // one slice of game time
-  state.time += dt; updateWalk(dt); updateArm(dt); updateBreaking(dt); updateDust(dt); updateStorm(dt); trail.update(dt); post.dt = dt;
+  state.time += dt; updateWalk(dt); updateArm(dt); updateBreaking(dt); updatePeople(dt); updateDust(dt); updateStorm(dt); trail.update(dt); post.dt = dt;
 }
 function frameUpdate(real, frame) {
   if (state.vr) { if (state.needCentre && frame) centreSeat(frame); pollPad();
@@ -1526,7 +1700,7 @@ function loop(now, frame) {
 renderer.setAnimationLoop(loop);
 
 // Debug handle: open the browser console on the laptop and type ONEARM
-window.ONEARM = { T: T, state: state, arm: arm, rig: rig, house: house, moving: moving, slabs: slabs, heap: heap, hurt: hurt, piles: piles, props: props, settings: settings, look: look, inp: inp, keys: keys, perf: perf,
+window.ONEARM = { T: T, state: state, arm: arm, rig: rig, house: house, moving: moving, slabs: slabs, people: people, grip: grip, stomp: stomp, splats: splats, doStomp: doStomp, trigger: trigger, gripRelease: gripRelease, ragdoll: ragdoll, squish: squish, stats: peopleStats, heap: heap, hurt: hurt, piles: piles, props: props, settings: settings, look: look, inp: inp, keys: keys, perf: perf,
   walkState: walkState, camera: camera, renderer: renderer, scene: scene, begin: begin, rebuild: rebuild, snapTurn: snapTurn, frame: frameUpdate, loop: loop, draw: draw, trail: trail, post: post, breakChunk: breakChunk, needles: needles, panel: function () { return panHover; }, seat: seat };
 })();
 </script>
